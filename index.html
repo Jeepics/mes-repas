@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07060e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Mes repas">
+<title>Mes repas</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="stylesheet" href="./style.css">
+<header>
+  <h1>Mes repas</h1>
+  <nav id="weeks"><button data-week="0">En cours</button><button data-week="1">Prochaine</button></nav>
+</header>
+<p id="message" role="status" hidden></p>
+<main>
+  <section id="view-menu"></section>
+  <section id="view-list" hidden></section>
+  <section id="view-settings" hidden>
+    <h3>Depuis le PC</h3>
+    <p class="muted">Sur le PC, ouvre Mes repas et clique sur « iPhone ». Puis scanne le QR code affiché.</p>
+    <button id="scan" class="primary big">Recevoir du PC</button>
+    <h3>Installer</h3>
+    <p class="muted">Dans Safari : bouton Partager, puis « Sur l'écran d'accueil ». Fais le scan depuis l'icône installée, pas depuis Safari. iOS peut redemander l'accès à la caméra à chaque scan.</p>
+    <h3>À propos</h3>
+    <p class="muted">Prix estimés, à corriger sur le PC. Valeurs nutritives : Anses, table Ciqual 2025.</p>
+  </section>
+</main>
+<footer id="tabs">
+  <button data-tab="menu">Menu</button>
+  <button data-tab="list">Courses</button>
+  <button data-tab="settings">Réglages</button>
+</footer>
+<dialog id="detail"></dialog>
+<dialog id="scanner">
+  <h2>Vise le QR code</h2>
+  <video playsinline muted autoplay></video>
+  <p id="scan-status" class="muted" role="status"></p>
+  <button id="scan-cancel" class="big">Annuler</button>
+</dialog>
+<script src="./vendor/jsQR.js"></script>
+<script type="module" src="./app.js"></script>
+</html>
