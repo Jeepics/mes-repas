@@ -123,7 +123,7 @@ function renderList(w, t) {
     const done = items.filter(i => w.checked[i.key] === i.label).length + w.extras.filter(x => x.checked).length;
     box.append(el("div", { className: "progress" },
       el("div", {}, el("i", { style: `width:${100 * done / total}%` })),
-      el("small", { textContent: done === total ? "Tout est dans le caddie 🔥" : `${done} / ${total} dans le caddie` })));
+      el("small", { textContent: done === total ? "Tout est dans le panier 🥕" : `${done} / ${total} dans le caddie` })));
   } else box.append(el("p", { className: "muted", textContent: "Ajoute des repas, ou reçois ta semaine du PC, pour voir la liste." }));
   for (const g of groups) {
     box.append(el("h3", { textContent: g.aisle }));
