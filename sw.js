@@ -1,5 +1,5 @@
 // VERSION est remplacée par build_mobile.py : une nouvelle publication renouvelle le cache.
-const CACHE = "mesrepas-f4c736d54975";
+const CACHE = "mesrepas-0f33806d4d2e";
 const FILES = ["./", "./index.html", "./style.css", "./app.js", "./logic.js", "./vendor/jsQR.js",
   "./data/catalog.json", "./data/ingredients.json", "./manifest.webmanifest", "./icon-180.png"];
 self.addEventListener("install", e => e.waitUntil(

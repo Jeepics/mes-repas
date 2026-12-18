@@ -1,5 +1,6 @@
 // Logique de l'app, sans DOM. Miroir de mesrepas/*.py, vérifié par tests/test_mobile_logic.py.
 export const AISLES = ["Fruits et légumes", "Viandes et poissons", "Crèmerie", "Épicerie", "Boulangerie", "Surgelés", "Divers"];
+export const WEEKS = 4; // semaine en cours + 3
 export const SLOTS = ["midi", "soir"];
 const STORES = ["leclerc", "carrefour"];
 
@@ -85,7 +86,7 @@ export function roll(state, today) {
     delete state.weeks[key];
   }
   for (const key of Object.keys(state.history).sort().slice(0, -3)) delete state.history[key];
-  for (const key of [current, mondayKey(today, 1)]) state.weeks[key] ??= emptyWeek();
+  for (let n = 0; n < WEEKS; n++) state.weeks[mondayKey(today, n)] ??= emptyWeek();
   return state;
 }
 
@@ -137,29 +138,35 @@ export async function decode(blob) {
   } catch { throw new Error("QR code illisible. Recommence le scan."); }
 }
 
-// Renvoie un nouvel état ; lève sans rien modifier si la semaine ne peut pas être reçue.
+// Renvoie un nouvel état ; lève sans rien modifier si l'envoi ne peut pas être reçu.
 export async function receive(state, blob, catalog, today) {
   const p = await decode(blob);
-  if (!isObject(p) || !Array.isArray(p.meals) || p.meals.length !== 7 || !validPrices(p.prices)
-      || !p.meals.every(d => Array.isArray(d) && d.length === 2) || !Array.isArray(p.extras) || !Array.isArray(p.hidden)) throw new Error(NOT_OURS);
+  if (!isObject(p) || !Array.isArray(p.weeks) || !validPrices(p.prices) || !Array.isArray(p.hidden)
+      || !p.weeks.every(w => isObject(w) && typeof w.monday === "string" && Array.isArray(w.extras)
+        && (w.meals === null || (Array.isArray(w.meals) && w.meals.length === 7 && w.meals.every(d => Array.isArray(d) && d.length === 2)))))
+    throw new Error(NOT_OURS);
   const next = roll(structuredClone(state), today);
-  if (p.monday < mondayKey(today)) throw new Error("Cette semaine est déjà passée.");
-  if (![mondayKey(today), mondayKey(today, 1)].includes(p.monday)) throw new Error("Cette semaine n'est ni en cours ni la prochaine. Vérifie la date de l'iPhone.");
+  const incoming = p.weeks.filter(w => w.monday >= mondayKey(today));
+  if (!incoming.length) throw new Error("Cet envoi ne contient que des semaines déjà passées.");
+  const open = Array.from({ length: WEEKS }, (_, n) => mondayKey(today, n));
+  if (incoming.some(w => !open.includes(w.monday))) throw new Error("Ces semaines ne correspondent pas au calendrier de l'iPhone. Vérifie sa date.");
   const known = new Map([...catalog, ...next.custom].map(r => [r.id, r]));
-  const week = next.weeks[p.monday];
-  week.meals = p.meals.map(day => [0, 1].map(s => {
-    const m = day[s];
+  const mealFrom = m => {
     if (m === null) return { recipe: null, people: 2 };
     const recipe = m.recipe ?? known.get(m.id);
-    if (!validRecipe(recipe)) throw new Error("Cette semaine contient un plat que l'iPhone ne connaît pas. Ferme complètement l'app, rouvre-la avec du réseau pour la mettre à jour, puis réessaie.");
+    if (!validRecipe(recipe)) throw new Error("Cet envoi contient un plat que l'iPhone ne connaît pas. Ferme complètement l'app, rouvre-la avec du réseau pour la mettre à jour, puis réessaie.");
     if (m.recipe) next.custom = [...next.custom.filter(r => r.id !== recipe.id), recipe];
     return { recipe, people: Math.max(1, Math.min(20, Math.trunc(m.p) || 2)) };
-  }));
-  const before = week.extras;
-  week.extras = [
-    ...p.extras.map(name => ({ name: String(name), checked: before.find(e => e.pc && e.name === name)?.checked ?? false, pc: true })),
-    ...before.filter(e => !e.pc),
-  ];
+  };
+  for (const sent of incoming) {
+    const week = next.weeks[sent.monday];
+    if (sent.meals) week.meals = sent.meals.map(day => day.map(mealFrom));
+    const before = week.extras;
+    week.extras = [
+      ...sent.extras.map(name => ({ name: String(name), checked: before.find(e => e.pc && e.name === name)?.checked ?? false, pc: true })),
+      ...before.filter(e => !e.pc),
+    ];
+  }
   next.prices = p.prices;
   next.hidden = p.hidden.map(String);
   return next;

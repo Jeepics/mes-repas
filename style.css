@@ -6,7 +6,7 @@ body { margin:0; font:16px/1.45 -apple-system, "Segoe UI", system-ui; color:var(
   background:radial-gradient(90vw 40vh at 0% 0%, #5b21ff38, transparent 70%), radial-gradient(90vw 50vh at 100% 100%, #ff3db526, transparent 70%), #07060e;
   background-attachment:fixed; padding-bottom:calc(84px + env(safe-area-inset-bottom)); }
 header { position:sticky; top:0; z-index:5; padding:calc(10px + env(safe-area-inset-top)) 16px 10px; background:#07060ee6; backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
-  border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  border-bottom:1px solid var(--line); display:flex; flex-direction:column; align-items:stretch; gap:8px; }
 h1 { font-family:var(--display); font-size:25px; margin:0; text-transform:uppercase; letter-spacing:.05em;
   background:linear-gradient(95deg, var(--cyan), #8b7bff 45%, var(--pink)); -webkit-background-clip:text; background-clip:text; color:transparent; }
 h2 { font-size:20px; margin:0; }
@@ -18,7 +18,7 @@ button:disabled { opacity:.3; }
 button.primary, nav button.on { border-color:transparent; color:#07060e; font-weight:600; background:linear-gradient(100deg, var(--cyan), #a48bff 50%, var(--pink)); }
 button.big { width:100%; margin-top:10px; }
 nav { display:flex; gap:3px; padding:3px; background:var(--glass); border:1px solid var(--line); border-radius:999px; }
-nav button { border:0; background:none; font-size:14px; min-height:38px; padding:6px 11px; }
+nav button { flex:1; border:0; background:none; font-size:14px; min-height:38px; padding:6px 11px; }
 main { padding:8px 16px 16px; }
 .muted { color:var(--muted); font-size:14px; }
 #message { margin:10px 16px 0; padding:10px 14px; border-radius:12px; background:#9b5cff22; border:1px solid #9b5cff66; }

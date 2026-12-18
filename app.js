@@ -144,7 +144,10 @@ function renderList(w, t) {
 }
 
 function render() {
-  for (const b of document.querySelectorAll("#weeks button")) b.classList.toggle("on", +b.dataset.week === offset);
+  $("#weeks").replaceChildren(...Array.from({ length: L.WEEKS }, (_, n) => {
+    const [, m, d] = L.mondayKey(new Date(), n).split("-");
+    return btn(`${d}/${m}`, `Semaine du ${d}/${m}`, () => { offset = n; render(); }, { className: n === offset ? "on" : "" });
+  }));
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.tab === tab);
   for (const v of ["menu", "list", "settings"]) $(`#view-${v}`).hidden = v !== tab;
   $("#weeks").hidden = tab === "settings";
@@ -166,12 +169,13 @@ async function accept(frames) {
     const blob = L.readFrames(frames);
     const p = await L.decode(blob);
     const next = await L.receive(state, blob, catalog, new Date());
-    const target = p.monday === L.mondayKey(new Date()) ? 0 : 1;
-    const has = state.weeks[p.monday]?.meals.flat().some(m => m.recipe);
-    const count = p.meals.flat().filter(Boolean).length;
-    const [y, m, d] = p.monday.split("-");
-    const question = `Recevoir la semaine du ${d}/${m} (${count} repas) ?`
-      + (has ? "\n\nLes repas de cette semaine sur l'iPhone seront remplacés. Tes articles ajoutés et tes coches sont gardés." : "");
+    const today = new Date();
+    const sent = p.weeks.filter(w => w.monday >= L.mondayKey(today));
+    const meals = sent.reduce((n, w) => n + (w.meals?.flat().filter(Boolean).length ?? 0), 0);
+    const has = sent.some(w => w.meals && state.weeks[w.monday]?.meals.flat().some(m => m.recipe));
+    const target = Math.max(0, Array.from({ length: L.WEEKS }, (_, n) => L.mondayKey(today, n)).indexOf(sent[0].monday));
+    const question = `Recevoir ${sent.length} semaine(s), ${meals} repas ?`
+      + (has ? "\n\nLes repas de ces semaines sur l'iPhone seront remplacés. Tes articles ajoutés et tes coches sont gardés." : "");
     if (!confirm(question)) return;
     state = next; offset = target; tab = "menu";
     save(); render(); say("Semaine reçue.");
@@ -231,7 +235,6 @@ async function start() {
   save();
   render();
   document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; say(""); render(); scrollTo(0, 0); });
-  document.querySelectorAll("#weeks button").forEach(b => b.onclick = () => { offset = +b.dataset.week; render(); });
   $("#scan").onclick = scan;
   $("#scan-cancel").onclick = stopCamera;
   $("#scanner").onclose = stopCamera;

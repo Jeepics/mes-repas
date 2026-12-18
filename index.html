@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./style.css">
 <header>
   <h1>Mes repas</h1>
-  <nav id="weeks"><button data-week="0">En cours</button><button data-week="1">Prochaine</button></nav>
+  <nav id="weeks" aria-label="Semaine"></nav>
 </header>
 <p id="message" role="status" hidden></p>
 <main>
@@ -20,10 +20,10 @@
   <section id="view-list" hidden></section>
   <section id="view-settings" hidden>
     <h3>Depuis le PC</h3>
-    <p class="muted">Sur le PC, ouvre Mes repas et clique sur « iPhone ». Puis scanne le QR code affiché.</p>
+    <p class="muted">Sur le PC, ouvre Mes repas et clique sur « QR code mobile ». Puis scanne le QR code affiché.</p>
     <button id="scan" class="primary big">Recevoir du PC</button>
     <h3>Installer</h3>
-    <p class="muted">Dans Safari : bouton Partager, puis « Sur l'écran d'accueil ». Fais le scan depuis l'icône installée, pas depuis Safari. iOS peut redemander l'accès à la caméra à chaque scan.</p>
+    <p class="muted">iPhone, dans Safari : Partager, puis « Sur l'écran d'accueil ». Android, dans Chrome : menu ⋮, puis « Ajouter à l'écran d'accueil ». Fais le scan depuis l'icône installée, pas depuis Safari. iOS peut redemander l'accès à la caméra à chaque scan.</p>
     <h3>À propos</h3>
     <p class="muted">Prix estimés, à corriger sur le PC. Valeurs nutritives : Anses, table Ciqual 2025.</p>
   </section>
