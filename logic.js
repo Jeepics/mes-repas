@@ -86,6 +86,8 @@ export function roll(state, today) {
     delete state.weeks[key];
   }
   for (const key of Object.keys(state.history).sort().slice(0, -3)) delete state.history[key];
+  state.synced ??= {};
+  for (const key of Object.keys(state.synced).filter(k => k < current)) delete state.synced[key];
   for (let n = 0; n < WEEKS; n++) state.weeks[mondayKey(today, n)] ??= emptyWeek();
   return state;
 }
@@ -149,7 +151,7 @@ export async function receive(state, blob, catalog, today) {
   const incoming = p.weeks.filter(w => w.monday >= mondayKey(today));
   if (!incoming.length) throw new Error("Cet envoi ne contient que des semaines déjà passées.");
   const open = Array.from({ length: WEEKS }, (_, n) => mondayKey(today, n));
-  if (incoming.some(w => !open.includes(w.monday))) throw new Error("Ces semaines ne correspondent pas au calendrier de l'iPhone. Vérifie sa date.");
+  if (incoming.some(w => !w.h && !open.includes(w.monday))) throw new Error("Ces semaines ne correspondent pas au calendrier de l'iPhone. Vérifie sa date.");
   const known = new Map([...catalog, ...next.custom].map(r => [r.id, r]));
   const mealFrom = m => {
     if (m === null) return { recipe: null, people: 2 };
@@ -160,7 +162,15 @@ export async function receive(state, blob, catalog, today) {
   };
   for (const sent of incoming) {
     const week = next.weeks[sent.monday];
-    if (sent.meals) week.meals = sent.meals.map(day => day.map(mealFrom));
+    let meals = sent.meals;
+    if (sent.h) {
+      // Synchro : une semaine inchangée sur le PC garde les modifications faites sur le téléphone.
+      const last = next.synced[sent.monday];
+      if (!week || last === sent.h) continue;
+      next.synced[sent.monday] = sent.h;
+      if (!last && meals?.every(d => d.every(m => m === null))) meals = null;
+    }
+    if (meals) week.meals = meals.map(day => day.map(mealFrom));
     const before = week.extras;
     week.extras = [
       ...sent.extras.map(name => ({ name: String(name), checked: before.find(e => e.pc && e.name === name)?.checked ?? false, pc: true })),
@@ -170,4 +180,19 @@ export async function receive(state, blob, catalog, today) {
   next.prices = p.prices;
   next.hidden = p.hidden.map(String);
   return next;
+}
+
+// --- Synchro : fichier chiffré publié par le PC sur GitHub ---
+export function parsePairing(text) {
+  const m = /^MRK1\|([A-Za-z0-9_-]{43})\|([A-Za-z0-9-]{1,39})$/.exec(text);
+  // L'adresse est construite ici : un QR étranger ne peut pas faire lire un autre site.
+  return m && { key: m[1], url: `https://raw.githubusercontent.com/${m[2]}/mes-repas/sync/semaines.bin` };
+}
+
+export async function decrypt(key, bytes) {
+  try {
+    const raw = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const aes = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+    return new Blob([await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, aes, bytes.slice(12))]);
+  } catch { throw new Error("Impossible de lire la mise à jour : rescanne le QR de liaison sur le PC."); }
 }

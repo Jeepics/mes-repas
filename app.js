@@ -1,7 +1,7 @@
 import * as L from "./logic.js";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
-const KEY = "mesrepas";
+const KEY = "mesrepas", LINK = "mesrepas.sync";
 const $ = s => document.querySelector(s);
 function el(tag, props = {}, ...children) {
   const n = Object.assign(document.createElement(tag), props);
@@ -152,8 +152,40 @@ function render() {
   for (const v of ["menu", "list", "settings"]) $(`#view-${v}`).hidden = v !== tab;
   $("#weeks").hidden = tab === "settings";
   const t = table();
+  const linked = !!link();
+  $("#sync-state").textContent = linked
+    ? "Téléphone lié : les nouveautés du PC arrivent à l'ouverture de l'app."
+    : "Sur le PC, clique sur « QR code mobile », puis scanne le code affiché.";
+  $("#refresh").hidden = !linked;
   renderMenu(week(), t);
   renderList(week(), t);
+}
+
+// --- Synchro par internet ---
+function link() {
+  try { return JSON.parse(localStorage.getItem(LINK)); } catch { return null; }
+}
+let syncing = false;
+async function sync(asked) {
+  const l = link();
+  if (!l || syncing) return;
+  syncing = true;
+  try {
+    let bytes;
+    try {
+      const r = await fetch(l.url, { cache: "no-store" });
+      if (r.status === 404) { if (asked) say("Rien n'a encore été publié depuis le PC."); return; }
+      if (!r.ok) throw new Error();
+      bytes = new Uint8Array(await r.arrayBuffer());
+    } catch { if (asked) say("Pas de connexion : réessaie plus tard."); return; }
+    const next = await L.receive(state, await L.decrypt(l.key, bytes), catalog, new Date());
+    const changed = JSON.stringify(next.weeks) !== JSON.stringify(state.weeks);
+    state = next;
+    save(); render();
+    if (changed) say("Menu mis à jour."); else if (asked) say("Déjà à jour.");
+  } catch (e) {
+    if (asked || !e.message.includes("passées")) say(e.message);
+  } finally { syncing = false; }
 }
 
 // --- Réception par QR code ---
@@ -207,6 +239,14 @@ async function scan() {
       const code = window.jsQR(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, { inversionAttempts: "dontInvert" });
       if (code?.binaryData.length) {
         const bytes = Uint8Array.from(code.binaryData);
+        const pairing = L.parsePairing(new TextDecoder().decode(bytes));
+        if (pairing) {
+          stopCamera();
+          try { localStorage.setItem(LINK, JSON.stringify(pairing)); }
+          catch { return say("Impossible d'enregistrer la liaison sur ce téléphone."); }
+          render(); say("Téléphone lié au PC.");
+          return sync(true);
+        }
         try {
           const f = L.parseFrame(bytes);
           if (f.id !== id) { id = f.id; got = new Map(); }
@@ -236,13 +276,15 @@ async function start() {
   render();
   document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; say(""); render(); scrollTo(0, 0); });
   $("#scan").onclick = scan;
+  $("#refresh").onclick = () => sync(true);
   $("#scan-cancel").onclick = stopCamera;
   $("#scanner").onclose = stopCamera;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopCamera();
-    else { state = L.roll(state, new Date()); save(); render(); }
+    else { state = L.roll(state, new Date()); save(); render(); sync(); }
   });
   navigator.storage?.persist?.();
+  sync();
 }
 
 start().catch(() => say("L'app n'a pas pu se charger. Ouvre-la une première fois avec du réseau."));
