@@ -125,10 +125,10 @@ export function generate(recipes, avoid, random, good = null, table = {}) {
 export const ACTIVITIES = { "sédentaire": 1.2, "léger": 1.375, "modéré": 1.55, "intense": 1.725 };
 export const GOALS = { "perdre": -400, "maintenir": 0, "prendre": 300 };
 const NUMBERS = { age: [10, 110], height: [100, 230], weight: [30, 250] };
-export function cleanProfile(data, index) {
+export function cleanProfile(data) {
   const d = isObject(data) ? data : {};
   const p = {
-    name: String(d.name ?? "").trim().slice(0, 20) || `Personne ${index + 1}`,
+    name: String(d.name ?? "").trim().slice(0, 20) || "Moi",
     sex: ["f", "h"].includes(d.sex) ? d.sex : "",
     activity: Object.hasOwn(ACTIVITIES, d.activity) ? d.activity : "léger",
     goal: Object.hasOwn(GOALS, d.goal) ? d.goal : "maintenir",
@@ -196,6 +196,10 @@ export function roll(state, today) {
   for (const key of Object.keys(state.history).sort().slice(0, -3)) delete state.history[key];
   state.resto ??= {};
   state.seasonal ??= true;
+  // Anciennes places « Personne 1 / 2 » : il ne reste que le profil de ce téléphone.
+  const mine = state.profiles?.[state.me];
+  if (mine) state.profile ??= cleanProfile({ ...mine, name: /^Personne [12]$/.test(mine.name) ? "" : mine.name });
+  delete state.profiles; delete state.me; delete state.profileSeen;
   for (const key of Object.keys(state.resto).filter(k => k < current)) delete state.resto[key];
   for (let n = 0; n < WEEKS; n++) state.weeks[mondayKey(today, n)] ??= emptyWeek();
   state.weeks[current].extras.push(...carried);
@@ -228,6 +232,7 @@ export function load(raw) {
     if (ok) {
       // Ajouts récents : une valeur abîmée est écartée sans perdre les repas.
       if (s.profiles !== undefined && !Array.isArray(s.profiles)) delete s.profiles;
+      if (s.profile !== undefined) s.profile = cleanProfile(s.profile);
       if (s.bought !== undefined && !isObject(s.bought)) delete s.bought;
       if (s.shared !== undefined) s.shared = isObject(s.shared) ? mergeShared({}, {}, Object.values(s.shared)) : {};
       if (s.pending !== undefined && !isObject(s.pending)) delete s.pending;
@@ -300,14 +305,6 @@ export async function receive(state, blob, catalog, today) {
   next.hidden = p.hidden.map(String);
   Object.assign(next, applyMeals(next, catalog));
   next.seasonal = !!p.seasonal;
-  if (Array.isArray(p.profiles)) {
-    // Un profil ne remplace celui du téléphone que si le PC l'a modifié depuis le dernier envoi.
-    next.profiles = [0, 1].map(n => {
-      const sent = p.profiles[n], mine = next.profiles?.[n];
-      return mine && next.profileSeen?.[n] === sent?.h ? mine : cleanProfile(sent, n);
-    });
-    next.profileSeen = [0, 1].map(n => String(p.profiles[n]?.h ?? ""));
-  }
   return next;
 }
 

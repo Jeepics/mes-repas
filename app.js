@@ -93,7 +93,7 @@ function dateKey(day) {
   const date = new Date(y, m - 1, d + day);
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
 }
-const me = () => (state.me === 0 || state.me === 1) && state.profiles?.[state.me] || null;
+const me = () => state.profile ?? null;
 
 // Ce que la personne a fait à la place du plat du foyer : resto, jeûne, ou rien (null).
 function setOut(day, s, value) {
@@ -132,7 +132,7 @@ function sheet(meal, day, s, t) {
   const items = [el("h2", { textContent: `${DAYS[day]} ${L.SLOTS[s]}` })];
   if (r) items.push(act("Voir la recette", () => detail(r, meal.people, t)));
   items.push(act("Choisir un autre plat", () => reroll(day, s)));
-  if (me()) {
+  {
     const out = state.resto[dateKey(day)]?.[L.SLOTS[s]];
     items.push(act("Au resto", () => restoDialog(day, s)));
     if (out?.type !== "jeune") items.push(act("Je jeûne", () => setOut(day, s, { type: "jeune", items: [] })));
@@ -145,10 +145,10 @@ function sheet(meal, day, s, t) {
 
 function mealCard(meal, day, s, t) {
   const slot = L.SLOTS[s], where = `${DAYS[day]} ${slot}`, r = meal.recipe;
-  const out = me() ? state.resto[dateKey(day)]?.[slot] : null;
+  const out = state.resto[dateKey(day)]?.[slot];
   const more = btn("⋯", `Actions, ${where}`, () => sheet(meal, day, s, t), { className: "more" });
   if (!r && !out) return el("div", { className: "meal " + slot }, el("div", { className: "none" },
-    el("span", { textContent: `${slot} : pas de repas` }), btn("+", `Ajouter un plat, ${where}`, () => reroll(day, s)), ...me() ? [more] : []));
+    el("span", { textContent: `${slot} : pas de repas` }), btn("+", `Ajouter un plat, ${where}`, () => reroll(day, s)), more));
   let title, info;
   if (out?.type === "jeune") {
     title = "Je jeûne";
@@ -184,7 +184,7 @@ function detail(r, people, t) {
 
 // En-tête d'un jour : le total du foyer, ou le suivi de la personne avec sa jauge.
 function dayHead(day, d, t, label = DAYS[d]) {
-  const info = el("span"), profile = me();
+  const info = el("span"), profile = me() ?? (state.resto[dateKey(d)] && Object.keys(state.resto[dateKey(d)]).length ? { name: "Moi" } : null);
   const head = el("div", { className: "day" + (offset === 0 && d === (new Date().getDay() + 6) % 7 ? " today" : "") }, el("b", { textContent: label }), info);
   if (profile) {
     const total = L.dayTotal(day, state.resto[dateKey(d)], t), goal = L.target(profile), part = goal && Math.round(goal * 0.7);
@@ -330,20 +330,14 @@ function renderList(w, t) {
 
 function renderProfile() {
   const box = $("#view-profile");
-  const who = el("select", { onchange: e => { state.me = e.target.value === "" ? null : +e.target.value; save(); render(); } });
-  who.add(new Option("Foyer (sans suivi)", ""));
-  [0, 1].forEach(n => who.add(new Option(state.profiles?.[n]?.name ?? `Personne ${n + 1}`, n)));
-  who.value = state.me ?? "";
-  box.replaceChildren(el("label", { className: "field" }, "Sur ce téléphone, je suis", who));
-  if (state.me !== 0 && state.me !== 1) return box.append(el("p", { className: "muted", textContent: "Choisis ton nom pour suivre tes calories et noter tes restos." }));
-  const p = state.profiles?.[state.me] ?? L.cleanProfile({}, state.me);
+  const p = state.profile ?? L.cleanProfile({});
   const set = (key, value) => {
-    state.profiles ??= [0, 1].map(n => L.cleanProfile({}, n));
-    const next = L.cleanProfile({ ...p, [key]: value }, state.me);
+    const next = L.cleanProfile({ ...p, [key]: value });
     say(value !== "" && next[key] === null ? "Valeur hors limites." : "");
-    state.profiles[state.me] = next;
+    state.profile = next;
     save(); render();
   };
+  box.replaceChildren(el("p", { className: "muted", textContent: "Ton profil reste sur ce téléphone." }));
   const field = (label, key, props = {}) => el("label", { className: "field" }, label,
     el("input", { value: p[key] ?? "", onchange: e => set(key, e.target.value), ...props }));
   const choice = (label, key, options) => {
@@ -404,7 +398,7 @@ async function sync(asked) {
       bytes = new Uint8Array(await r.arrayBuffer());
     } catch { if (asked) say("Pas de connexion : réessaie plus tard."); return; }
     const next = await L.receive(state, await L.decrypt(l.key, bytes), catalog, new Date());
-    const changed = JSON.stringify([next.weeks, next.profiles]) !== JSON.stringify([state.weeks, state.profiles]);
+    const changed = JSON.stringify(next.weeks) !== JSON.stringify(state.weeks);
     state = next;
     save(); render();
     if (changed) say("Menu mis à jour."); else if (asked) say("Déjà à jour.");
