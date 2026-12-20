@@ -330,11 +330,9 @@ function renderList(w, t) {
   if (planned.length) {
     const costs = planned.map(m => L.mealCost(m.recipe, m.people, t));
     const sum = k => costs.reduce((a, c) => a + c[k], 0);
-    const [lec, car] = [sum("leclerc"), sum("carrefour")];
     const missing = new Set(costs.flatMap(c => c.missing.map(x => x.toLowerCase()))).size;
     box.append(el("div", { id: "budget" },
-      el("div", { className: lec < car ? "best" : "" }, el("span", { textContent: "Leclerc" }), el("b", { textContent: "≈ " + euros(lec) })),
-      el("div", { className: car < lec ? "best" : "" }, el("span", { textContent: "Carrefour" }), el("b", { textContent: "≈ " + euros(car) })),
+      el("div", { className: "best" }, el("span", { textContent: "Prix indicatif" }), el("b", { textContent: "≈ " + euros(sum("leclerc")) })),
       el("small", { textContent: "Estimation sur les quantités utilisées, hors « hors repas »" + (missing ? ` · ${missing} ingrédient(s) non compté(s)` : "") })));
   }
   const items = groups.flatMap(g => g.items);
