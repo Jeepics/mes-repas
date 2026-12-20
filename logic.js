@@ -340,6 +340,11 @@ function validRecord(r) {
   return r.t === "w" && text(r.w) && text(r.k) && dayOrNull(r.label);
 }
 
+// Comparaison par contenu : l'état est souvent recopié pendant l'envoi.
+export function markSent(state, id, record) {
+  if (JSON.stringify(state.shared[id]) === JSON.stringify(record)) delete state.pending[id];
+}
+
 export function mergeShared(shared, pending, records) {
   const next = { ...shared };
   for (const r of records) if (validRecord(r) && !pending[recordId(r)]) next[recordId(r)] = r;
@@ -405,14 +410,18 @@ export const roomOf = key => hash(`foyer|${key}`);
 export const itemOf = (key, id) => hash(`${key}|${id}`);
 export async function seal(key, record) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(key), new TextEncoder().encode(JSON.stringify(record)));
+  let plain = new TextEncoder().encode(JSON.stringify(record));
+  if (plain.length > 1200)  // la base refuse les valeurs de plus de 2000 caractères
+    plain = new Uint8Array(await new Response(new Blob([plain]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(key), plain);
   return b64(new Uint8Array([...iv, ...new Uint8Array(data)]));
 }
 export async function unseal(key, sealed) {
   try {
     const raw = unb64(sealed);
-    return JSON.parse(new TextDecoder().decode(
-      await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, await aesKey(key), raw.slice(12))));
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, await aesKey(key), raw.slice(12)));
+    if (plain[0] === 123) return JSON.parse(new TextDecoder().decode(plain));  // "{" : non compressé
+    return await decode(new Blob([plain]));
   } catch { return null; }
 }
 

@@ -222,7 +222,7 @@ async function flush() {
     for (const id of Object.keys(state.pending)) {
       const record = state.shared[id];
       if (record) await channel.send(record);
-      if (state.shared[id] === record) delete state.pending[id];  // modifié entre-temps : il repart
+      L.markSent(state, id, record);  // modifié entre-temps : il repart
     }
     save();
   } catch { online = false; }
