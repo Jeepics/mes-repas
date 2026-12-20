@@ -2,7 +2,8 @@ import * as L from "./logic.js";
 import { connect } from "./share.js";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
-const KEY = "mesrepas", LINK = "mesrepas.sync";
+const TEST = location.pathname.includes("/test/");  // version d'essai : ses données ne touchent jamais les vraies
+const KEY = TEST ? "mesrepas-test" : "mesrepas", LINK = TEST ? "mesrepas-test.sync" : "mesrepas.sync";
 const $ = s => document.querySelector(s);
 function el(tag, props = {}, ...children) {
   const n = Object.assign(document.createElement(tag), props);
@@ -553,6 +554,7 @@ async function scan() {
 }
 
 async function start() {
+  if (TEST) document.querySelector("h1").textContent = "Mes repas · TEST";
   const get = async f => { const r = await fetch(f); if (!r.ok) throw new Error(f); return r.json(); };
   [catalog, baseTable] = await Promise.all([get("./data/catalog.json"), get("./data/ingredients.json")]);
   let raw = null;

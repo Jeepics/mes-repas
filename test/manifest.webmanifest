@@ -1,0 +1,1 @@
+{"name": "Mes repas TEST", "short_name": "TEST repas", "lang": "fr", "start_url": "./", "scope": "./", "display": "standalone", "background_color": "#f6f3ea", "theme_color": "#fffdf8", "icons": [{"src": "./icon-180.png", "sizes": "180x180", "type": "image/png"}]}

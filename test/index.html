@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fffdf8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Mes repas">
+<title>Mes repas</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="stylesheet" href="./style.css">
+<header>
+  <h1>Mes repas</h1>
+  <nav id="weeks" aria-label="Semaine"></nav>
+</header>
+<p id="message" role="status" hidden></p>
+<main>
+  <section id="view-today"></section>
+  <section id="view-menu" hidden></section>
+  <section id="view-list" hidden></section>
+  <section id="view-profile" hidden></section>
+  <section id="view-settings" hidden>
+    <h3>Menus</h3>
+    <label class="pick"><input type="checkbox" id="seasonal"> Favoriser les recettes de saison</label>
+    <h3>Partage</h3>
+    <p class="muted" id="sync-state"></p>
+    <button id="scan" class="big">Scanner un QR code</button>
+    <button id="home-create" class="big" hidden>Créer mon foyer</button>
+    <button id="home-show" class="big" hidden>Montrer le QR de mon foyer</button>
+    <h3>Installer</h3>
+    <p class="muted">iPhone, dans Safari : Partager, puis « Sur l'écran d'accueil ». Android, dans Chrome : menu ⋮, puis « Ajouter à l'écran d'accueil ». Fais le scan depuis l'icône installée, pas depuis le navigateur. iOS peut redemander l'accès à la caméra à chaque scan.</p>
+    <h3>À propos</h3>
+    <p class="muted">Prix estimés. Valeurs nutritives : Anses, table Ciqual 2025.</p>
+  </section>
+</main>
+<footer id="tabs">
+  <button data-tab="today">Aujourd'hui</button>
+  <button data-tab="menu">Semaine</button>
+  <button data-tab="list">Courses</button>
+  <button data-tab="profile">Moi</button>
+  <button data-tab="settings">Réglages</button>
+</footer>
+<dialog id="detail"></dialog>
+<dialog id="resto"></dialog>
+<dialog id="home"></dialog>
+<dialog id="fridge"></dialog>
+<dialog id="actions"></dialog>
+<div id="toast" role="status" hidden><span></span><button>Annuler</button></div>
+<dialog id="scanner">
+  <h2>Vise le QR code</h2>
+  <video playsinline muted autoplay></video>
+  <p id="scan-status" class="muted" role="status"></p>
+  <button id="scan-cancel" class="big">Annuler</button>
+</dialog>
+<script src="./vendor/jsQR.js"></script>
+<script src="./vendor/qrcode.js"></script>
+<script type="module" src="./app.js"></script>
+</html>

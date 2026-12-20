@@ -5,7 +5,9 @@ import * as L from "./logic.js";
 const DB = "https://mes-repas-865c9-default-rtdb.europe-west1.firebasedatabase.app";
 
 export async function connect(key, onRecords, onStatus) {
-  const base = `${DB}/foyer/${await L.roomOf(key)}`;
+  // En test, une autre pièce : même scanné avec un vrai code, on ne modifie pas le vrai foyer.
+  const room = await L.roomOf(location.pathname.includes("/test/") ? `test|${key}` : key);
+  const base = `${DB}/foyer/${room}`;
   const stream = new EventSource(`${base}.json`);
   const receive = async e => {
     const { path, data } = JSON.parse(e.data);
