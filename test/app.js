@@ -76,7 +76,8 @@ function reroll(day, s, wanted) {
   const meals = week().meals, now = meals[day][s].recipe;
   const inWeek = new Set(meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
   const t = table();
-  const fitting = L.compatible(recipes(), meals[day][1 - s].recipe, t).filter(r => !wanted || L.kind(r, t) === wanted);
+  // Type demandé à la main : libre, même si l'autre repas du jour est du même type. Sinon la règle s'applique.
+  const fitting = wanted ? recipes().filter(r => L.kind(r, t) === wanted) : L.compatible(recipes(), meals[day][1 - s].recipe, t);
   const r = L.pick(fitting, L.SLOTS[s], avoid(), Math.random, inWeek, now?.id, good());
   if (!r) return say("Aucune recette disponible pour ce repas.");
   changeMeal(day, s, r, now ? "Plat remplacé." : "Plat ajouté.");
@@ -134,10 +135,8 @@ function sheet(meal, day, s, t) {
   const act = (text, run, props = {}) => btn(text, text, () => { d.close(); run(); }, { className: "big", ...props });
   const items = [el("h2", { textContent: `${DAYS[day]} ${L.SLOTS[s]}` })];
   if (r) items.push(act("Voir la recette", () => detail(r, meal.people, t)));
-  // Le type pris par l'autre repas du jour est grisé : jamais deux viandes ni deux poissons.
-  const other = week().meals[day][1 - s].recipe, taken = other && L.kind(other, t);
   const kinds = [["végé", "🥦 Végé"], ["viande", "🥩 Viande"], ["poisson", "🐟 Poisson"]].map(([k, text]) =>
-    act(text, () => reroll(day, s, k), { className: "", disabled: k !== "végé" && k === taken }));
+    act(text, () => reroll(day, s, k), { className: "" }));
   items.push(act("Choisir un autre plat", () => reroll(day, s)), el("div", { className: "kinds" }, ...kinds));
   {
     const out = state.resto[dateKey(day)]?.[L.SLOTS[s]];
@@ -277,6 +276,7 @@ async function share() {
   }, ok => { if (ok !== online) { online = ok; render(); } if (ok) flush(); });
 }
 
+let listDay = 0;  // vue « Jour » : 0 = aujourd'hui
 let draft = "";  // saisie en cours, gardée quand l'autre téléphone fait rafraîchir la liste
 function renderList(w, t) {
   const box = $("#view-list");
@@ -286,23 +286,37 @@ function renderList(w, t) {
   box.append(el("p", { className: "muted", textContent: !link() ? "Liste propre à ce téléphone : crée ou rejoins un foyer (Réglages) pour la partager."
     : online ? "Liste partagée ✓" : "Hors ligne : tes coches partiront au retour du réseau." }));
   const inCart = [];
-  const seven = !state.byWeek, today = new Date();
-  const days = Array.from({ length: 7 }, (_, n) => {
-    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + n);
+  // Trois vues : un jour, les 7 prochains jours (les deux suivent les achats jour par jour), ou une semaine.
+  const rolling = !state.byWeek, byDay = rolling && !!state.byDay, today = new Date();
+  const inDays = n => new Date(today.getFullYear(), today.getMonth(), today.getDate() + n);
+  const days = (byDay ? [listDay] : [0, 1, 2, 3, 4, 5, 6]).map(n => {
+    const date = inDays(n);
     const meals = state.weeks[L.mondayKey(date)].meals[(date.getDay() + 6) % 7];
     return [L.dayKey(date), meals.filter(m => m.recipe).map(m => [m.recipe, m.people])];
   });
   const long = date => date.toLocaleDateString("fr", { day: "numeric", month: "long" });
-  const mode = (text, byWeek) => btn(text, text, () => { state.byWeek = byWeek; save(); render(); }, { className: seven === !byWeek ? "on" : "" });
-  box.append(el("nav", { className: "seg" }, mode("7 prochains jours", false), mode("Semaine", true)));
-  if (seven) box.append(el("h3", { textContent: `Courses du ${long(today)} au ${long(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 6))}` }));
-  const planned = seven ? days.flatMap(([, meals]) => meals.map(([recipe, people]) => ({ recipe, people }))) : w.meals.flat().filter(m => m.recipe);
-  const groups = seven ? L.needList(days, L.boughtOf(state.shared)) : L.buildList(planned.map(m => [m.recipe, m.people]));
+  const mode = (text, byWeek, day, on) => btn(text, text, () => { state.byWeek = byWeek; state.byDay = day; save(); render(); }, { className: on ? "on" : "" });
+  box.append(el("nav", { className: "seg" }, mode("Jour", false, true, byDay), mode("7 jours", false, false, rolling && !byDay), mode("Semaine", true, false, !rolling)));
+  if (byDay) box.append(el("nav", { className: "seg days" }, ...[0, 1, 2, 3, 4, 5, 6].map(n =>
+    btn(inDays(n).toLocaleDateString("fr", { weekday: "short", day: "numeric" }), long(inDays(n)), () => { listDay = n; render(); }, { className: n === listDay ? "on" : "" }))));
+  if (rolling) box.append(el("h3", { textContent: byDay ? `Courses du ${inDays(listDay).toLocaleDateString("fr", { weekday: "long", day: "numeric", month: "long" })}`
+    : `Courses du ${long(today)} au ${long(inDays(6))}` }));
+  const planned = rolling ? days.flatMap(([, meals]) => meals.map(([recipe, people]) => ({ recipe, people }))) : w.meals.flat().filter(m => m.recipe);
+  const groups = rolling ? L.needList(days, L.boughtOf(state.shared)) : L.buildList(planned.map(m => [m.recipe, m.people]));
   const monday = L.mondayKey(new Date(), offset), current = L.mondayKey(new Date());
-  const isDone = i => seven ? i.done : state.shared[`w|${monday}|${i.key}`]?.label === i.label;
-  const tick = i => put(!seven ? { t: "w", w: monday, k: i.key, label: isDone(i) ? null : i.label }
-    : { t: "b", k: i.key, d: i.done ? {} : Object.fromEntries(days.map(([d, meals]) => [d, L.quantities(meals)[i.key]]).filter(([, q]) => q)) });
-  const extras = L.sharedExtras(state.shared, w.extras.filter(e => e.pc).map(e => e.name), seven ? current : monday);
+  const isDone = i => rolling ? i.done : state.shared[`w|${monday}|${i.key}`]?.label === i.label;
+  const tick = i => put(!rolling ? { t: "w", w: monday, k: i.key, label: isDone(i) ? null : i.label }
+    : { t: "b", k: i.key, d: bought(i) });
+  // Cocher ne touche que les jours affichés : ce qui a été acheté pour d'autres jours reste.
+  function bought(i) {
+    const d = { ...L.boughtOf(state.shared)[i.key] };
+    for (const [date, meals] of days) {
+      const q = L.quantities(meals)[i.key];
+      if (i.done || !q) delete d[date]; else d[date] = q;
+    }
+    return d;
+  }
+  const extras = L.sharedExtras(state.shared, w.extras.filter(e => e.pc).map(e => e.name), rolling ? current : monday);
   const extra = (name, changes) => {
     const known = state.shared[`x|${name.toLowerCase()}`];
     put({ t: "x", name, added: known?.added ?? false, done: known?.done ?? null, gone: known?.gone ?? null, ...changes });
