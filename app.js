@@ -71,7 +71,8 @@ function changeMeal(day, s, text, fn) {
 
 function reroll(day, s) {
   const inWeek = new Set(week().meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
-  const r = L.pick(recipes(), L.SLOTS[s], avoid(), Math.random, inWeek, week().meals[day][s].recipe?.id, good());
+  const fitting = L.compatible(recipes(), week().meals[day][1 - s].recipe, table());
+  const r = L.pick(fitting, L.SLOTS[s], avoid(), Math.random, inWeek, week().meals[day][s].recipe?.id, good());
   if (!r) return say("Aucune recette disponible pour ce repas.");
   changeMeal(day, s, week().meals[day][s].recipe ? "Plat remplacé." : "Plat ajouté.", m => { m.recipe = r; });
 }
@@ -83,8 +84,18 @@ function dateKey(day) {
 }
 const me = () => (state.me === 0 || state.me === 1) && state.profiles?.[state.me] || null;
 
+// Ce que la personne a fait à la place du plat du foyer : resto, jeûne, ou rien (null).
+function setOut(day, s, value) {
+  const date = dateKey(day), slot = L.SLOTS[s];
+  state = L.roll(state, new Date());
+  const entry = state.resto[date] ??= {};
+  if (value) entry[slot] = value; else delete entry[slot];
+  save(); render();
+}
+
 function restoDialog(day, s) {
-  const date = dateKey(day), slot = L.SLOTS[s], now = state.resto[date]?.[slot], d = $("#resto");
+  const date = dateKey(day), slot = L.SLOTS[s], d = $("#resto");
+  const now = state.resto[date]?.[slot]?.type === "jeune" ? null : state.resto[date]?.[slot];
   const types = Object.entries(L.RESTOS).map(([key, r], n) => el("label", { className: "pick" },
     el("input", { type: "radio", name: "type", value: key, checked: now ? now.type === key : n === 1 }), " " + r.label));
   const dishes = L.DISHES.map(x => el("label", { className: "pick" },
@@ -93,10 +104,8 @@ function restoDialog(day, s) {
   const read = () => ({ type: d.querySelector("[name=type]:checked").value, items: [...d.querySelectorAll("[name=item]:checked")].map(i => i.value) });
   const update = () => { const r = read(); total.textContent = `Environ ${L.restoKcal(r.type, r.items)} kcal (estimation)`; };
   const done = value => {
-    state = L.roll(state, new Date());
-    const entry = state.resto[date] ??= {};
-    if (value) entry[slot] = value; else delete entry[slot];
-    d.close(); save(); render();
+    d.close();
+    setOut(day, s, value);
   };
   d.replaceChildren(el("h2", { textContent: `Au resto, ${DAYS[day]} ${slot}` }), el("div", { onchange: update }, ...types, el("h3", { textContent: "Pris" }), ...dishes), total,
     btn("Enregistrer", "Enregistrer le resto", () => done(read()), { className: "primary big" }),
@@ -112,7 +121,12 @@ function sheet(meal, day, s, t) {
   const items = [el("h2", { textContent: `${DAYS[day]} ${L.SLOTS[s]}` })];
   if (r) items.push(act("Voir la recette", () => detail(r, meal.people, t)));
   items.push(act("Choisir un autre plat", () => reroll(day, s)));
-  if (me()) items.push(act("Au resto", () => restoDialog(day, s)));
+  if (me()) {
+    const out = state.resto[dateKey(day)]?.[L.SLOTS[s]];
+    items.push(act("Au resto", () => restoDialog(day, s)));
+    if (out?.type !== "jeune") items.push(act("Je jeûne", () => setOut(day, s, { type: "jeune", items: [] })));
+    if (out) items.push(act(out.type === "jeune" ? "Annuler le jeûne" : "Annuler le resto", () => setOut(day, s, null)));
+  }
   if (r) {
     const people = el("select", { onchange: e => { d.close(); change(w => { w.meals[day][s].people = +e.target.value; }); } });
     for (let n = 1; n <= 20; n++) people.add(new Option(`${n} pers.`, n, false, n === meal.people));
@@ -130,7 +144,10 @@ function mealCard(meal, day, s, t) {
   if (!r && !out) return el("div", { className: "meal " + slot }, el("div", { className: "none" },
     el("span", { textContent: `${slot} : pas de repas` }), btn("+", `Ajouter un plat, ${where}`, () => reroll(day, s)), ...me() ? [more] : []));
   let title, info;
-  if (out) {
+  if (out?.type === "jeune") {
+    title = "Je jeûne";
+    info = `${slot} · 0 kcal`;
+  } else if (out) {
     title = `Au resto : ${L.RESTOS[out.type]?.label}`;
     info = `${slot} · ${L.restoKcal(out.type, out.items)} kcal`;
   } else {
@@ -138,7 +155,7 @@ function mealCard(meal, day, s, t) {
     title = r.name;
     info = `${slot} · ${r.minutes} min · ` + (c.missing.length === r.ingredients.length ? "prix inconnu" : "≈ " + euros(c.leclerc) + (c.missing.length ? " + ?" : ""));
   }
-  const open = () => out ? restoDialog(day, s) : detail(r, meal.people, t);
+  const open = () => out?.type === "jeune" ? sheet(meal, day, s, t) : out ? restoDialog(day, s) : detail(r, meal.people, t);
   const card = el("div", { className: "meal full " + slot }, ...out ? [] : [kindIcon(r, t)],
     el("button", { type: "button", className: "name", textContent: title }),
     el("div", { className: "meta" }, el("span", { textContent: info }), more));
@@ -193,7 +210,7 @@ function renderMenu(w, t) {
   w.meals.forEach((day, d) => box.append(dayHead(day, d, t), mealCard(day[0], d, 0, t), mealCard(day[1], d, 1, t)));
   box.append(btn("Nouvelle semaine", "Nouvelle semaine", () => {
     if (w.meals.flat().some(m => m.recipe) && !confirm("Remplacer les repas de cette semaine ?")) return;
-    change(x => { x.meals = L.generate(recipes(), avoid(), Math.random, good()); x.checked = {}; });
+    change(x => { x.meals = L.generate(recipes(), avoid(), Math.random, good(), table()); x.checked = {}; });
     scrollTo(0, 0);
   }, { className: "primary big" }));
 }

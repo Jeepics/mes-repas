@@ -89,6 +89,11 @@ export function kind(recipe, table) {
   return found.has("viande") ? "viande" : found.has("poisson") ? "poisson" : "végé";
 }
 
+export function compatible(recipes, other, table) {
+  const taken = other && kind(other, table);
+  return taken === "viande" || taken === "poisson" ? recipes.filter(r => kind(r, table) !== taken) : recipes;
+}
+
 export function inSeason(recipe, table, month) {
   return recipe.ingredients.every(i => table[i.name.toLowerCase()]?.months?.includes(month) ?? true);
 }
@@ -103,13 +108,17 @@ export function pick(recipes, slot, avoid, random, week = new Set(), current = n
   return null;
 }
 
-export function generate(recipes, avoid, random, good = null) {
+export function generate(recipes, avoid, random, good = null, table = {}) {
   const used = new Set();
-  return Array.from({ length: 7 }, () => SLOTS.map(slot => {
-    const recipe = pick(recipes, slot, avoid, random, used, null, good);
-    if (recipe) used.add(recipe.id);
-    return { recipe, people: 2 };
-  }));
+  return Array.from({ length: 7 }, () => {
+    let midi = null;
+    return SLOTS.map(slot => {
+      const recipe = pick(compatible(recipes, midi, table), slot, avoid, random, used, null, good);
+      if (recipe) used.add(recipe.id);
+      midi = recipe;
+      return { recipe, people: 2 };
+    });
+  });
 }
 
 // --- Profils et resto. target() est le miroir de mesrepas/profiles.py ---
