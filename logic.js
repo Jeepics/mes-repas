@@ -386,11 +386,11 @@ export function boughtOf(shared) {
 }
 
 // Cases vides des 4 semaines à partir d'aujourd'hui. Une case vide datée ("at") a été retirée exprès.
-export function fillEmpty(state, recipes, table, today, random = Math.random) {
-  const used = new Set(Object.values(state.history ?? {}).flat());
+export function fillEmpty(state, recipes, table, today, random = Math.random, first = 0, avoid = []) {
+  const used = new Set([...Object.values(state.history ?? {}).flat(), ...avoid]);
   for (const w of Object.values(state.weeks)) for (const m of w.meals.flat()) if (m.recipe) used.add(m.recipe.id);
   const out = [];
-  for (let n = 0; n < WEEKS; n++) {
+  for (let n = first; n < WEEKS; n++) {
     const meals = state.weeks[mondayKey(today, n)].meals;
     const [y, mo, d] = mondayKey(today, n).split("-").map(Number);
     const month = new Date(y, mo - 1, d + 3).getMonth() + 1;
@@ -404,11 +404,49 @@ export function fillEmpty(state, recipes, table, today, random = Math.random) {
         const r = pick(compatible(recipes, chosen[1 - s], table), SLOTS[s], used, random, inWeek, null, good);
         if (!r) return;
         chosen[s] = r; used.add(r.id); inWeek.add(r.id);
-        out.push({ date: dayKey(new Date(y, mo - 1, d), i), s, recipe: r });
+        out.push({ date: dayKey(new Date(y, mo - 1, d), i), s, recipe: r, people: meal.people });
       });
     });
   }
   return out;
+}
+
+// Nouveaux plats pour les 3 semaines à venir ; les repas retirés exprès restent vides.
+export function renewNext(state, recipes, table, today, random = Math.random) {
+  const next = structuredClone(state), old = [];
+  for (let n = 1; n < WEEKS; n++)
+    for (const day of next.weeks[mondayKey(today, n)].meals)
+      day.forEach((meal, s) => { if (meal.recipe) { old.push(meal.recipe.id); day[s] = { recipe: null, people: meal.people }; } });
+  return fillEmpty(next, recipes, table, today, random, 1, old);
+}
+
+// Recettes qui utilisent ce qui reste, les plus utiles d'abord.
+export function fridge(recipes, names) {
+  const have = new Set(names.map(n => n.toLowerCase()));
+  return recipes.map(recipe => ({ recipe, used: recipe.ingredients.map(i => i.name).filter(n => have.has(n.toLowerCase())) }))
+    .filter(r => r.used.length).sort((a, b) => b.used.length - a.used.length);
+}
+
+// Une fois, à la coupure du PC, après avoir lu le foyer : on y ajoute ce qui n'y est pas encore, sans rien écraser.
+export function takeover(state, catalog, today) {
+  const shipped = new Set(catalog.map(r => r.id)), records = [];
+  state.shared ??= {};
+  for (const [monday, week] of Object.entries(state.weeks)) {
+    const [y, m, d] = monday.split("-").map(Number);
+    week.meals.forEach((day, i) => day.forEach((meal, s) => {
+      const date = dayKey(new Date(y, m - 1, d), i), r = meal.recipe;
+      if ((!r && !meal.at) || state.shared[`m|${date}|${SLOTS[s]}`]) return;
+      records.push({ t: "m", date, slot: SLOTS[s], id: r?.id ?? null, p: meal.people, at: meal.at || 1,
+                     ...r && !shipped.has(r.id) ? { recipe: r } : {} });
+    }));
+    for (const e of week.extras) {
+      const known = state.shared[`x|${e.name.toLowerCase()}`];
+      if (known?.added) continue;
+      records.push({ t: "x", name: e.name, added: true, done: known?.done ?? null, gone: known?.gone ?? null });
+    }
+    week.extras = [];
+  }
+  return records;
 }
 
 // Rejoindre un foyer : on repart de ses repas et de sa liste (le profil du téléphone reste).

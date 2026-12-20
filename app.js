@@ -27,7 +27,7 @@ function week() { return state.weeks[L.mondayKey(new Date(), offset)]; }
 function table() {
   return Object.fromEntries(Object.entries(baseTable).map(([n, row]) => [n, { ...row, ...state.prices[n] }]));
 }
-// --- Changer un repas : le changement part aux autres téléphones et au PC ---
+// --- Changer un repas : le changement part aux autres téléphones du foyer ---
 function recipes() {
   const byId = new Map([...catalog, ...state.custom].map(r => [r.id, r]));
   return [...byId.values()].filter(r => !state.hidden.includes(r.id));
@@ -138,6 +138,11 @@ function sheet(meal, day, s, t) {
     if (out?.type !== "jeune") items.push(act("Je jeûne", () => setOut(day, s, { type: "jeune", items: [] })));
     if (out) items.push(act(out.type === "jeune" ? "Annuler le jeûne" : "Annuler le resto", () => setOut(day, s, null)));
   }
+  if (r) {
+    const people = el("select", { onchange: e => { d.close(); setMeal(dateKey(day), s, { recipe: r, people: +e.target.value }); } });
+    for (let n = 1; n <= 20; n++) people.add(new Option(`${n} pers.`, n, false, n === meal.people));
+    items.push(el("label", { className: "field" }, "Nombre de personnes", people));
+  }
   if (r) items.push(act("Retirer ce repas", () => changeMeal(day, s, null, "Repas retiré."), { className: "big danger" }));
   d.replaceChildren(...items, act("Fermer", () => {}));
   d.showModal();
@@ -213,7 +218,9 @@ function renderToday(w, t) {
 function renderMenu(w, t) {
   const box = $("#view-menu");
   box.replaceChildren();
-  box.append(btn("Remplir les semaines", "Remplir les cases vides des 4 semaines", fillWeeks, { className: "primary big" }));
+  box.append(btn("Remplir les semaines", "Remplir les cases vides des 4 semaines", fillWeeks, { className: "primary big" }),
+    btn("Renouveler les 3 prochaines semaines", "Renouveler les 3 prochaines semaines", renew, { className: "big" }),
+    btn("Frigo", "Cuisiner avec ce qui reste", fridgeDialog, { className: "big" }));
   w.meals.forEach((day, d) => box.append(dayHead(day, d, t), mealCard(day[0], d, 0, t), mealCard(day[1], d, 1, t)));
 }
 
@@ -254,6 +261,11 @@ async function share() {
   channel = await connect(l.key, records => {
     state.shared = L.mergeShared(state.shared, state.pending, records);
     state = L.applyMeals(state, catalog);
+    if (!state.taken) {  // première lecture du foyer : on y verse ce que ce téléphone avait et qui y manque
+      state.taken = true;
+      const missing = L.takeover(state, catalog, new Date());
+      if (missing.length) return put(...missing);
+    }
     save(); render(); flush();
   }, ok => { if (ok !== online) { online = ok; render(); } if (ok) flush(); });
 }
@@ -264,7 +276,7 @@ function renderList(w, t) {
   box.replaceChildren(btn(state.shop ? "Quitter le mode magasin" : "Mode magasin", "Mode magasin",
     () => { state.shop = !state.shop; save(); render(); }, { className: state.shop ? "big primary" : "big" }));
   box.classList.toggle("shop", !!state.shop);
-  box.append(el("p", { className: "muted", textContent: !link() ? "Liste propre à ce téléphone : relie-le au PC (Réglages) pour la partager."
+  box.append(el("p", { className: "muted", textContent: !link() ? "Liste propre à ce téléphone : crée ou rejoins un foyer (Réglages) pour la partager."
     : online ? "Liste partagée ✓" : "Hors ligne : tes coches partiront au retour du réseau." }));
   const inCart = [];
   const seven = !state.byWeek, today = new Date();
@@ -306,7 +318,7 @@ function renderList(w, t) {
     box.append(el("div", { className: "progress" },
       el("div", {}, el("i", { style: `width:${100 * done / total}%` })),
       el("small", { textContent: done === total ? "Tout est dans le panier 🥕" : `${done} / ${total} dans le caddie` })));
-  } else box.append(el("p", { className: "muted", textContent: "Ajoute des repas, ou reçois ta semaine du PC, pour voir la liste." }));
+  } else box.append(el("p", { className: "muted", textContent: "Ajoute des repas pour voir la liste." }));
   for (const g of groups) {
     const rows = [];
     for (const i of g.items) {
@@ -367,47 +379,73 @@ function render() {
   $("#weeks").hidden = tab !== "menu" && !(tab === "list" && state.byWeek);
   const t = table();
   const l = link();
-  $("#sync-state").textContent = !l
-    ? "Pour rejoindre un foyer ou ton PC, scanne le code affiché (sur le PC : « QR code mobile »)."
-    : l.url ? "Téléphone lié au PC : les nouveautés arrivent à l'ouverture de l'app."
-    : "Foyer partagé : repas et courses sont communs aux téléphones qui ont scanné ton code.";
-  $("#refresh").hidden = !l?.url;
-  // Sans le dessin de QR, créer un foyer ne servirait à rien.
+  $("#sync-state").textContent = l
+    ? "Foyer partagé : repas et courses sont communs aux téléphones qui ont scanné ton code."
+    : "Crée ton foyer, ou scanne le code d'un foyer existant.";
   $("#home-create").hidden = !!l || !window.qrcode;
-  $("#home-show").hidden = !l || !!l.url || !window.qrcode;
+  $("#home-show").hidden = !l || !window.qrcode;
+  $("#seasonal").checked = state.seasonal !== false;
   if (tab === "today") renderToday(week(), t); else renderMenu(week(), t);
   renderList(week(), t);
   renderProfile();
 }
 
-// --- Synchro par internet ---
+// --- Liaison du foyer ---
 function link() {
   try { return JSON.parse(localStorage.getItem(LINK)); } catch { return null; }
 }
-let syncing = false;
-async function sync(asked) {
-  const l = link();
-  if (!l?.url || syncing) return;
-  syncing = true;
-  try {
-    let bytes;
-    try {
-      const r = await fetch(l.url, { cache: "no-store" });
-      if (r.status === 404) { if (asked) say("Rien n'a encore été publié depuis le PC."); return; }
-      if (!r.ok) throw new Error();
-      bytes = new Uint8Array(await r.arrayBuffer());
-    } catch { if (asked) say("Pas de connexion : réessaie plus tard."); return; }
-    const next = await L.receive(state, await L.decrypt(l.key, bytes), catalog, new Date());
-    const changed = JSON.stringify(next.weeks) !== JSON.stringify(state.weeks);
-    state = next;
-    save(); render();
-    if (changed) say("Menu mis à jour."); else if (asked) say("Déjà à jour.");
-  } catch (e) {
-    if (asked || !e.message.includes("passées")) say(e.message);
-  } finally { syncing = false; }
+function renew() {
+  if (!confirm("Remplacer les repas des 3 prochaines semaines ? La semaine en cours ne change pas.")) return;
+  state = L.roll(state, new Date());
+  const found = L.renewNext(state, recipes(), table(), new Date());
+  const before = found.map(f => {
+    const [y, m, d] = f.date.split("-").map(Number), date = new Date(y, m - 1, d);
+    return [f.date, f.s, structuredClone(state.weeks[L.mondayKey(date)].meals[(date.getDay() + 6) % 7][f.s])];
+  });
+  put(...found.map(f => mealRecord(f.date, f.s, f)));
+  toast("3 semaines renouvelées.", () => put(...before.map(([date, s, meal]) => mealRecord(date, s, meal))));
 }
 
-// --- Foyer sans PC ---
+const stock = new Set();  // ce qui reste dans le frigo, le temps de la visite
+function fridgeDialog() {
+  const d = $("#fridge"), today = new Date();
+  const aisles = new Map(catalog.flatMap(r => r.ingredients.map(i => [i.name, i.aisle])));
+  const when = el("select"), slot = el("select"), results = el("div"), boxes = el("div", { className: "stock" });
+  for (let n = 0; n < 7; n++) {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + n);
+    when.add(new Option(date.toLocaleDateString("fr", { weekday: "long", day: "numeric" }), L.dayKey(date)));
+  }
+  L.SLOTS.forEach(x => slot.add(new Option(x, x)));
+  slot.value = "soir";
+  const show = () => {
+    const found = L.fridge(recipes(), [...stock]).slice(0, 12);
+    results.replaceChildren(...found.length ? found.map(({ recipe, used }) => btn(`${recipe.name} · ${used.join(", ")}`, `Placer ${recipe.name}`, () => {
+      const [y, m, day] = when.value.split("-").map(Number), date = new Date(y, m - 1, day), s = L.SLOTS.indexOf(slot.value);
+      const people = state.weeks[L.mondayKey(date)].meals[(date.getDay() + 6) % 7][s].people;
+      d.close();
+      setMeal(when.value, s, { recipe, people });
+      say(`${recipe.name} placé.`);
+    }, { className: "big" })) : [el("p", { className: "muted", textContent: stock.size ? "Aucune recette ne les utilise." : "Coche au moins un ingrédient." })]);
+  };
+  const search = el("input", { type: "search", placeholder: "Chercher un ingrédient…", oninput: () => list() });
+  search.setAttribute("aria-label", "Chercher un ingrédient");
+  const list = () => {
+    const q = search.value.trim().toLowerCase();
+    boxes.replaceChildren(...L.AISLES.flatMap(aisle => {
+      const names = [...aisles].filter(([n, a]) => a === aisle && n.includes(q)).map(([n]) => n).sort((a, b) => a.localeCompare(b, "fr"));
+      return names.length ? [el("h3", { textContent: aisle }), ...names.map(n => el("label", { className: "pick" },
+        el("input", { type: "checkbox", checked: stock.has(n), onchange: e => { e.target.checked ? stock.add(n) : stock.delete(n); show(); } }), " " + n))] : [];
+    }));
+  };
+  list(); show();
+  d.replaceChildren(el("h2", { textContent: "Dans le frigo" }), search, boxes,
+    el("label", { className: "field" }, "Jour", when), el("label", { className: "field" }, "Repas", slot), results,
+    btn("Fermer", "Fermer", () => d.close(), { className: "big" }));
+  d.showModal();
+  d.scrollTop = 0;
+}
+
+// --- Foyer ---
 function showHome() {
   const l = link(), d = $("#home");
   const qr = window.qrcode(0, "M");
@@ -429,6 +467,7 @@ function createHome() {
     const [y, m, d] = monday.split("-").map(Number);
     w.meals.forEach((day, i) => day.forEach((meal, s) => { if (meal.recipe) meals.push(mealRecord(L.dayKey(new Date(y, m - 1, d), i), s, meal)); }));
   }
+  state.taken = true;
   put(...meals);
   share();
   showHome();
@@ -488,17 +527,16 @@ async function scan() {
         const pairing = L.parsePairing(new TextDecoder().decode(bytes));
         if (pairing) {
           stopCamera();
-          if (!pairing.url) {
+          {
             const busy = state.weeks && Object.values(state.weeks).some(w => w.meals.flat().some(m => m.recipe));
             if (busy && !confirm("Rejoindre ce foyer ? Tes repas et ta liste seront remplacés par les siens.")) return;
             state = L.joinHousehold(state);
             save();
           }
-          try { localStorage.setItem(LINK, JSON.stringify(pairing)); }
+          try { localStorage.setItem(LINK, JSON.stringify({ key: pairing.key, url: null })); }
           catch { return say("Impossible d'enregistrer la liaison sur ce téléphone."); }
-          render(); say(pairing.url ? "Téléphone lié au PC." : "Tu as rejoint le foyer.");
-          share();
-          return sync(true);
+          render(); say("Tu as rejoint le foyer.");
+          return share();
         }
         try {
           const f = L.parseFrame(bytes);
@@ -522,25 +560,27 @@ async function start() {
   const loaded = L.load(raw);
   if (loaded.corrupt) {
     try { localStorage.setItem(KEY + ".bak", raw); } catch { /* rien de plus à faire */ }
-    say("Les données de l'app étaient illisibles, elle repart de zéro. Reçois ta semaine depuis le PC.");
+    say("Les données de l'app étaient illisibles, elle repart de zéro. Touche « Remplir les semaines », ou rejoins ton foyer.");
   }
   state = L.migrateShared(L.roll(loaded.state, new Date()), new Date());
+  // Ancienne liaison au PC : la même clé devient le code du foyer, sans rien rescanner.
+  const old = link();
+  if (old?.url) localStorage.setItem(LINK, JSON.stringify({ key: old.key, url: null }));
   save();
   render();
   document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; say(""); render(); scrollTo(0, 0); });
   $("#scan").onclick = scan;
-  $("#refresh").onclick = () => sync(true);
+  $("#seasonal").onchange = e => { state.seasonal = e.target.checked; save(); render(); };
   $("#home-create").onclick = createHome;
   $("#home-show").onclick = showHome;
   $("#scan-cancel").onclick = stopCamera;
   $("#scanner").onclose = stopCamera;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopCamera();
-    else { state = L.roll(state, new Date()); save(); render(); sync(); share(); }
+    else { state = L.roll(state, new Date()); save(); render(); share(); }
   });
   navigator.storage?.persist?.();
   addEventListener("online", () => { share(); });
-  sync();
   share();
 }
 

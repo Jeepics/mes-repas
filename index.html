@@ -21,16 +21,17 @@
   <section id="view-list" hidden></section>
   <section id="view-profile" hidden></section>
   <section id="view-settings" hidden>
+    <h3>Menus</h3>
+    <label class="pick"><input type="checkbox" id="seasonal"> Favoriser les recettes de saison</label>
     <h3>Partage</h3>
     <p class="muted" id="sync-state"></p>
-    <button id="scan" class="primary big">Scanner un QR code</button>
-    <button id="refresh" class="big" hidden>Actualiser maintenant</button>
+    <button id="scan" class="big">Scanner un QR code</button>
     <button id="home-create" class="big" hidden>Créer mon foyer</button>
     <button id="home-show" class="big" hidden>Montrer le QR de mon foyer</button>
     <h3>Installer</h3>
     <p class="muted">iPhone, dans Safari : Partager, puis « Sur l'écran d'accueil ». Android, dans Chrome : menu ⋮, puis « Ajouter à l'écran d'accueil ». Fais le scan depuis l'icône installée, pas depuis le navigateur. iOS peut redemander l'accès à la caméra à chaque scan.</p>
     <h3>À propos</h3>
-    <p class="muted">Prix estimés, à corriger sur le PC. Valeurs nutritives : Anses, table Ciqual 2025.</p>
+    <p class="muted">Prix estimés. Valeurs nutritives : Anses, table Ciqual 2025.</p>
   </section>
 </main>
 <footer id="tabs">
@@ -43,6 +44,7 @@
 <dialog id="detail"></dialog>
 <dialog id="resto"></dialog>
 <dialog id="home"></dialog>
+<dialog id="fridge"></dialog>
 <dialog id="actions"></dialog>
 <div id="toast" role="status" hidden><span></span><button>Annuler</button></div>
 <dialog id="scanner">
