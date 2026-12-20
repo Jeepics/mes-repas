@@ -450,10 +450,10 @@ function fridgeDialog() {
 function showHome() {
   const l = link(), d = $("#home");
   const qr = window.qrcode(0, "M");
-  qr.addData(`MRF1|${l.key}`);
+  qr.addData(`${location.origin}${location.pathname}#foyer=${l.key}`);
   qr.make();
   d.replaceChildren(el("h2", { textContent: "Mon foyer" }),
-    el("p", { className: "muted", textContent: "Sur l'autre téléphone : Réglages, « Scanner un QR code ». Ce code donne accès à tes repas : ne le montre qu'à ton foyer." }),
+    el("p", { className: "muted", textContent: "Nouveau téléphone : scanne avec l'appareil photo pour ouvrir l'app et l'installer. App déjà installée : Réglages, « Scanner un QR code ». Ce code donne accès à tes repas : ne le montre qu'à ton foyer." }),
     el("img", { src: qr.createDataURL(6, 24), alt: "QR code du foyer", className: "qr" }),
     btn("Fermer", "Fermer", () => d.close(), { className: "big" }));
   d.showModal();
@@ -472,6 +472,29 @@ function createHome() {
   put(...meals);
   share();
   showHome();
+}
+
+function joinHome(key) {
+  if (link()?.key === key) return say("Ce téléphone est déjà dans ce foyer.");
+  const busy = link() || Object.values(state.weeks).some(w => w.meals.flat().some(m => m.recipe));
+  if (busy && !confirm("Rejoindre ce foyer ? Tes repas et ta liste seront remplacés par les siens.")) return;
+  state = L.joinHousehold(state);
+  save();
+  try { localStorage.setItem(LINK, JSON.stringify({ key, url: null })); }
+  catch { return say("Impossible d'enregistrer la liaison sur ce téléphone."); }
+  render(); say("Tu as rejoint le foyer.");
+  share();
+}
+
+// Arrivée par le QR scanné avec l'appareil photo : l'adresse porte le code du foyer.
+function joinFromAddress() {
+  const found = L.parsePairing(location.href);
+  if (!found) return;
+  // Sur iPhone, l'icône installée ne reçoit rien de ce que Safari enregistre : il faut rescanner depuis l'app.
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone)
+    return say("Ajoute d'abord Mes repas à l'écran d'accueil (bouton Partager), ouvre l'icône, puis rescanne ce même code : Réglages, « Scanner un QR code ».");
+  history.replaceState(null, "", location.pathname);
+  joinHome(found.key);
 }
 
 // --- Réception par QR code ---
@@ -528,16 +551,7 @@ async function scan() {
         const pairing = L.parsePairing(new TextDecoder().decode(bytes));
         if (pairing) {
           stopCamera();
-          {
-            const busy = state.weeks && Object.values(state.weeks).some(w => w.meals.flat().some(m => m.recipe));
-            if (busy && !confirm("Rejoindre ce foyer ? Tes repas et ta liste seront remplacés par les siens.")) return;
-            state = L.joinHousehold(state);
-            save();
-          }
-          try { localStorage.setItem(LINK, JSON.stringify({ key: pairing.key, url: null })); }
-          catch { return say("Impossible d'enregistrer la liaison sur ce téléphone."); }
-          render(); say("Tu as rejoint le foyer.");
-          return share();
+          return joinHome(pairing.key);
         }
         try {
           const f = L.parseFrame(bytes);
@@ -584,6 +598,8 @@ async function start() {
   navigator.storage?.persist?.();
   addEventListener("online", () => { share(); });
   share();
+  joinFromAddress();
+  addEventListener("hashchange", joinFromAddress);
 }
 
 start().catch(() => say("L'app n'a pas pu se charger. Ouvre-la une première fois avec du réseau."));

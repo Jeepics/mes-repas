@@ -310,7 +310,8 @@ export async function receive(state, blob, catalog, today) {
 
 // --- Synchro : fichier chiffré publié par le PC sur GitHub ---
 export function parsePairing(text) {
-  const home = /^MRF1\|([A-Za-z0-9_-]{43})$/.exec(text);  // foyer créé sur un téléphone : pas de PC à lire
+  // Le QR du foyer est l'adresse de l'app suivie du code (après "#", jamais envoyé au serveur).
+  const home = /^(?:MRF1\||https?:\/\/[^#\s]+#foyer=)([A-Za-z0-9_-]{43})$/.exec(text);  // foyer créé sur un téléphone : pas de PC à lire
   if (home) return { key: home[1], url: null };
   const m = /^MRK1\|([A-Za-z0-9_-]{43})\|([A-Za-z0-9-]{1,39})$/.exec(text);
   // L'adresse est construite ici : un QR étranger ne peut pas faire lire un autre site.

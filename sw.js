@@ -1,6 +1,6 @@
 // VERSION est remplacée par build_mobile.py : une nouvelle publication renouvelle le cache.
 const PREFIX = location.pathname.includes("/test/") ? "mrtest-" : "mesrepas-";
-const CACHE = PREFIX + "1a2b8d76a16c";
+const CACHE = PREFIX + "0dd96c0f5841";
 const FILES = ["./", "./index.html", "./style.css", "./app.js", "./logic.js", "./share.js", "./vendor/jsQR.js", "./vendor/qrcode.js",
   "./data/catalog.json", "./data/ingredients.json", "./manifest.webmanifest", "./icon-180.png"];
 self.addEventListener("install", e => e.waitUntil(
