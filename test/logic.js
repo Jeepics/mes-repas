@@ -37,6 +37,21 @@ export function quantities(meals) {
   return out;
 }
 
+// Sépare ce qui tiendra jusqu'au repas, acheté aujourd'hui (days[0]), de ce qu'il faudra acheter plus tard.
+export function freshSplit(days, table) {
+  const from = {};
+  const part = later => days.map(([date, meals], n) => [date, meals.map(([r, people]) => [{ ...r, ingredients: r.ingredients.filter(i => {
+    const keep = table[i.name.toLowerCase()]?.keep;
+    if ((keep !== undefined && n > keep) !== later) return false;
+    if (later) {
+      const [y, m, d] = date.split("-").map(Number);
+      from[`${i.name.toLowerCase()}|${i.unit}`] ??= dayKey(new Date(y, m - 1, d), -keep);
+    }
+    return true;
+  }) }, people])]);
+  return { now: part(false), later: part(true), from };
+}
+
 // Liste glissante, miroir de shopping.need_list : ce qui a été acheté pour un jour ne compte plus pour ce jour.
 export function needList(days, bought) {
   const all = days.flatMap(([, meals]) => meals), wanted = quantities(all), left = {}, units = {};

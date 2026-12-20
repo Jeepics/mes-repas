@@ -302,17 +302,22 @@ function renderList(w, t) {
   if (rolling) box.append(el("h3", { textContent: byDay ? `Courses du ${inDays(listDay).toLocaleDateString("fr", { weekday: "long", day: "numeric", month: "long" })}`
     : `Courses du ${long(today)} au ${long(inDays(6))}` }));
   const planned = rolling ? days.flatMap(([, meals]) => meals.map(([recipe, people]) => ({ recipe, people }))) : w.meals.flat().filter(m => m.recipe);
-  const groups = rolling ? L.needList(days, L.boughtOf(state.shared)) : L.buildList(planned.map(m => [m.recipe, m.people]));
+  // En vue « 7 jours », le frais qui ne tiendrait pas jusqu'au repas passe dans « Plus tard ».
+  const split = rolling && !byDay ? L.freshSplit(days, table()) : null;
+  const nowDays = split?.now ?? days;
+  const groups = rolling ? L.needList(nowDays, L.boughtOf(state.shared)) : L.buildList(planned.map(m => [m.recipe, m.people]));
+  const later = split ? L.needList(split.later, L.boughtOf(state.shared)).flatMap(g => g.items) : [];
   const monday = L.mondayKey(new Date(), offset), current = L.mondayKey(new Date());
   const isDone = i => rolling ? i.done : state.shared[`w|${monday}|${i.key}`]?.label === i.label;
-  const tick = i => put(!rolling ? { t: "w", w: monday, k: i.key, label: isDone(i) ? null : i.label }
-    : { t: "b", k: i.key, d: bought(i) });
+  const tick = (i, shown = nowDays) => put(!rolling ? { t: "w", w: monday, k: i.key, label: isDone(i) ? null : i.label }
+    : { t: "b", k: i.key, d: bought(i, shown) });
   // Cocher ne touche que les jours affichés : ce qui a été acheté pour d'autres jours reste.
-  function bought(i) {
+  function bought(i, shown) {
     const d = { ...L.boughtOf(state.shared)[i.key] };
-    for (const [date, meals] of days) {
+    for (const [date, meals] of shown) {
       const q = L.quantities(meals)[i.key];
-      if (i.done || !q) delete d[date]; else d[date] = q;
+      if (!q) continue;
+      if (i.done) delete d[date]; else d[date] = q;
     }
     return d;
   }
@@ -347,6 +352,17 @@ function renderList(w, t) {
       (state.shop && done ? inCart : rows).push(check(i.label, done, () => tick(i)));
     }
     if (rows.length) box.append(el("h3", { textContent: g.aisle }), ...rows);
+  }
+  if (later.length) {
+    const t = table();
+    box.append(el("h3", { textContent: "Plus tard (frais)" }),
+      el("p", { className: "muted", textContent: "Acheté aujourd'hui, ça ne tiendrait pas jusqu'au repas. Coche quand même si tu congèles." }),
+      ...later.map(i => {
+        const [y, m, d] = split.from[i.key].split("-").map(Number);
+        const when = new Date(y, m - 1, d).toLocaleDateString("fr", { weekday: "long", day: "numeric" });
+        const freeze = t[i.key.split("|")[0]]?.kind ? " (ou à congeler)" : "";
+        return check(`${i.label} · dès ${when}${freeze}`, i.done, () => tick(i, split.later));
+      }));
   }
   box.append(el("h3", { textContent: "Hors repas" }));
   for (const e of extras) box.append(check(e.name, e.checked, () => extra(e.name, { done: e.checked ? null : today_ }),
