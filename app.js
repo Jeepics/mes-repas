@@ -1,4 +1,5 @@
 import * as L from "./logic.js";
+import { connect } from "./share.js";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 const KEY = "mesrepas", LINK = "mesrepas.sync";
@@ -23,10 +24,10 @@ function save() {
   catch { say("Impossible d'enregistrer sur cet iPhone : tes changements seront perdus à la fermeture."); }
 }
 function week() { return state.weeks[L.mondayKey(new Date(), offset)]; }
-function change(fn) { state = L.roll(state, new Date()); fn(week()); save(); render(); }
 function table() {
   return Object.fromEntries(Object.entries(baseTable).map(([n, row]) => [n, { ...row, ...state.prices[n] }]));
 }
+// --- Changer un repas : le changement part aux autres téléphones et au PC ---
 function recipes() {
   const byId = new Map([...catalog, ...state.custom].map(r => [r.id, r]));
   return [...byId.values()].filter(r => !state.hidden.includes(r.id));
@@ -36,13 +37,40 @@ function avoid() {
   for (const w of Object.values(state.weeks)) for (const m of w.meals.flat()) if (m.recipe) ids.add(m.recipe.id);
   return ids;
 }
-
 function good() {
   if (!state.seasonal) return null;
   const [y, m, d] = L.mondayKey(new Date(), offset).split("-").map(Number);
   const month = new Date(y, m - 1, d + 3).getMonth() + 1, t = table();
   return r => L.inSeason(r, t, month);
 }
+function setMeal(date, s, meal) {
+  const shipped = new Set(catalog.map(r => r.id)), r = meal.recipe;
+  put({ t: "m", date, slot: L.SLOTS[s], id: r?.id ?? null, p: meal.people, at: Date.now(),
+        ...r && !shipped.has(r.id) ? { recipe: r } : {} });
+}
+
+let undoTimer = null;
+function toast(message, undo) {
+  clearTimeout(undoTimer);
+  $("#toast span").textContent = message;
+  $("#toast button").onclick = () => { $("#toast").hidden = true; undo(); };
+  $("#toast").hidden = false;
+  undoTimer = setTimeout(() => $("#toast").hidden = true, 8000);
+}
+function changeMeal(day, s, recipe, message) {
+  const date = dateKey(day), before = structuredClone(week().meals[day][s]);
+  setMeal(date, s, { recipe, people: before.people });
+  toast(message, () => setMeal(date, s, before));
+}
+function reroll(day, s) {
+  const meals = week().meals, now = meals[day][s].recipe;
+  const inWeek = new Set(meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
+  const fitting = L.compatible(recipes(), meals[day][1 - s].recipe, table());
+  const r = L.pick(fitting, L.SLOTS[s], avoid(), Math.random, inWeek, now?.id, good());
+  if (!r) return say("Aucune recette disponible pour ce repas.");
+  changeMeal(day, s, r, now ? "Plat remplacé." : "Plat ajouté.");
+}
+
 const ICONS = { "végé": ["🥦", "végétarien"], poisson: ["🐟", "poisson"], viande: ["🥩", "viande"] };
 function kindIcon(r, t) {
   const [icon, label] = ICONS[L.kind(r, t)];
@@ -50,31 +78,6 @@ function kindIcon(r, t) {
   i.setAttribute("role", "img");
   i.setAttribute("aria-label", label);
   return i;
-}
-
-let undoTimer = null;
-function toast(text, undo) {
-  clearTimeout(undoTimer);
-  $("#toast span").textContent = text;
-  $("#toast button").onclick = () => { $("#toast").hidden = true; undo(); };
-  $("#toast").hidden = false;
-  undoTimer = setTimeout(() => $("#toast").hidden = true, 8000);
-}
-// Change un repas et propose de revenir en arrière.
-function changeMeal(day, s, text, fn) {
-  const monday = L.mondayKey(new Date(), offset), before = structuredClone(week().meals[day][s]);
-  change(w => fn(w.meals[day][s]));
-  if (JSON.stringify(week().meals[day][s]) !== JSON.stringify(before)) toast(text, () => {
-    if (state.weeks[monday]) { state.weeks[monday].meals[day][s] = before; save(); render(); }
-  });
-}
-
-function reroll(day, s) {
-  const inWeek = new Set(week().meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
-  const fitting = L.compatible(recipes(), week().meals[day][1 - s].recipe, table());
-  const r = L.pick(fitting, L.SLOTS[s], avoid(), Math.random, inWeek, week().meals[day][s].recipe?.id, good());
-  if (!r) return say("Aucune recette disponible pour ce repas.");
-  changeMeal(day, s, week().meals[day][s].recipe ? "Plat remplacé." : "Plat ajouté.", m => { m.recipe = r; });
 }
 
 function dateKey(day) {
@@ -127,12 +130,7 @@ function sheet(meal, day, s, t) {
     if (out?.type !== "jeune") items.push(act("Je jeûne", () => setOut(day, s, { type: "jeune", items: [] })));
     if (out) items.push(act(out.type === "jeune" ? "Annuler le jeûne" : "Annuler le resto", () => setOut(day, s, null)));
   }
-  if (r) {
-    const people = el("select", { onchange: e => { d.close(); change(w => { w.meals[day][s].people = +e.target.value; }); } });
-    for (let n = 1; n <= 20; n++) people.add(new Option(`${n} pers.`, n, false, n === meal.people));
-    items.push(el("label", { className: "field" }, "Nombre de personnes", people),
-      act("Retirer ce repas", () => changeMeal(day, s, "Repas retiré.", m => { m.recipe = null; }), { className: "big danger" }));
-  }
+  if (r) items.push(act("Retirer ce repas", () => changeMeal(day, s, null, "Repas retiré."), { className: "big danger" }));
   d.replaceChildren(...items, act("Fermer", () => {}));
   d.showModal();
 }
@@ -208,11 +206,6 @@ function renderMenu(w, t) {
   const box = $("#view-menu");
   box.replaceChildren();
   w.meals.forEach((day, d) => box.append(dayHead(day, d, t), mealCard(day[0], d, 0, t), mealCard(day[1], d, 1, t)));
-  box.append(btn("Nouvelle semaine", "Nouvelle semaine", () => {
-    if (w.meals.flat().some(m => m.recipe) && !confirm("Remplacer les repas de cette semaine ?")) return;
-    change(x => { x.meals = L.generate(recipes(), avoid(), Math.random, good(), table()); x.checked = {}; });
-    scrollTo(0, 0);
-  }, { className: "primary big" }));
 }
 
 function check(text, done, toggle, ...extra) {
@@ -220,11 +213,48 @@ function check(text, done, toggle, ...extra) {
   return el("div", { className: "item" + (done ? " done" : "") }, el("label", {}, input, el("span", { textContent: text })), ...extra);
 }
 
+// --- Liste partagée entre les téléphones ---
+let channel = null, online = false, flushing = false;
+async function flush() {
+  if (!channel || flushing) return;
+  flushing = true;
+  try {
+    for (const id of Object.keys(state.pending)) {
+      const record = state.shared[id];
+      if (record) await channel.send(record);
+      if (state.shared[id] === record) delete state.pending[id];  // modifié entre-temps : il repart
+    }
+    save();
+  } catch { online = false; }
+  finally { flushing = false; }
+}
+function put(record) {
+  const id = L.recordId(record);
+  state.shared[id] = record;
+  state.pending[id] = true;
+  if (record.t === "m") state = L.applyMeals(state, catalog);
+  save(); render(); flush();
+}
+async function share() {
+  channel?.close();
+  channel = null;
+  const l = link();
+  if (!l) return;
+  channel = await connect(l.key, records => {
+    state.shared = L.mergeShared(state.shared, state.pending, records);
+    state = L.applyMeals(state, catalog);
+    save(); render(); flush();
+  }, ok => { if (ok !== online) { online = ok; render(); } if (ok) flush(); });
+}
+
+let draft = "";  // saisie en cours, gardée quand l'autre téléphone fait rafraîchir la liste
 function renderList(w, t) {
   const box = $("#view-list");
   box.replaceChildren(btn(state.shop ? "Quitter le mode magasin" : "Mode magasin", "Mode magasin",
     () => { state.shop = !state.shop; save(); render(); }, { className: state.shop ? "big primary" : "big" }));
   box.classList.toggle("shop", !!state.shop);
+  box.append(el("p", { className: "muted", textContent: !link() ? "Liste propre à ce téléphone : relie-le au PC (Réglages) pour la partager."
+    : online ? "Liste partagée ✓" : "Hors ligne : tes coches partiront au retour du réseau." }));
   const inCart = [];
   const seven = !state.byWeek, today = new Date();
   const days = Array.from({ length: 7 }, (_, n) => {
@@ -237,14 +267,17 @@ function renderList(w, t) {
   box.append(el("nav", { className: "seg" }, mode("7 prochains jours", false), mode("Semaine", true)));
   if (seven) box.append(el("h3", { textContent: `Courses du ${long(today)} au ${long(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 6))}` }));
   const planned = seven ? days.flatMap(([, meals]) => meals.map(([recipe, people]) => ({ recipe, people }))) : w.meals.flat().filter(m => m.recipe);
-  const groups = seven ? L.needList(days, state.bought) : L.buildList(planned.map(m => [m.recipe, m.people]));
-  const isDone = i => seven ? i.done : w.checked[i.key] === i.label;
-  const tick = i => change(x => {
-    if (!seven) {
-      if (x.checked[i.key] === i.label) delete x.checked[i.key]; else x.checked[i.key] = i.label;
-    } else if (i.done) delete state.bought[i.key];
-    else state.bought[i.key] = Object.fromEntries(days.map(([d, meals]) => [d, L.quantities(meals)[i.key]]).filter(([, q]) => q));
-  });
+  const groups = seven ? L.needList(days, L.boughtOf(state.shared)) : L.buildList(planned.map(m => [m.recipe, m.people]));
+  const monday = L.mondayKey(new Date(), offset), current = L.mondayKey(new Date());
+  const isDone = i => seven ? i.done : state.shared[`w|${monday}|${i.key}`]?.label === i.label;
+  const tick = i => put(!seven ? { t: "w", w: monday, k: i.key, label: isDone(i) ? null : i.label }
+    : { t: "b", k: i.key, d: i.done ? {} : Object.fromEntries(days.map(([d, meals]) => [d, L.quantities(meals)[i.key]]).filter(([, q]) => q)) });
+  const extras = L.sharedExtras(state.shared, w.extras.filter(e => e.pc).map(e => e.name), seven ? current : monday);
+  const extra = (name, changes) => {
+    const known = state.shared[`x|${name.toLowerCase()}`];
+    put({ t: "x", name, added: known?.added ?? false, done: known?.done ?? null, gone: known?.gone ?? null, ...changes });
+  };
+  const today_ = L.dayKey(new Date());
   if (planned.length) {
     const costs = planned.map(m => L.mealCost(m.recipe, m.people, t));
     const sum = k => costs.reduce((a, c) => a + c[k], 0);
@@ -256,9 +289,9 @@ function renderList(w, t) {
       el("small", { textContent: "Estimation sur les quantités utilisées, hors « hors repas »" + (missing ? ` · ${missing} ingrédient(s) non compté(s)` : "") })));
   }
   const items = groups.flatMap(g => g.items);
-  const total = items.length + w.extras.length;
+  const total = items.length + extras.length;
   if (total) {
-    const done = items.filter(isDone).length + w.extras.filter(x => x.checked).length;
+    const done = items.filter(isDone).length + extras.filter(x => x.checked).length;
     box.append(el("div", { className: "progress" },
       el("div", {}, el("i", { style: `width:${100 * done / total}%` })),
       el("small", { textContent: done === total ? "Tout est dans le panier 🥕" : `${done} / ${total} dans le caddie` })));
@@ -272,14 +305,14 @@ function renderList(w, t) {
     if (rows.length) box.append(el("h3", { textContent: g.aisle }), ...rows);
   }
   box.append(el("h3", { textContent: "Hors repas" }));
-  w.extras.forEach((e, n) => box.append(check(e.name, e.checked, () => change(x => { x.extras[n].checked = !x.extras[n].checked; }),
-    btn("✕", `Supprimer ${e.name}`, () => change(x => { x.extras.splice(n, 1); })))));
-  const input = el("input", { placeholder: "café, lessive…" });
+  for (const e of extras) box.append(check(e.name, e.checked, () => extra(e.name, { done: e.checked ? null : today_ }),
+    btn("✕", `Supprimer ${e.name}`, () => extra(e.name, { gone: today_ }))));
+  const input = el("input", { placeholder: "café, lessive…", value: draft, maxLength: 200, oninput: e => { draft = e.target.value; } });
   input.setAttribute("aria-label", "Article à ajouter");
   box.append(el("form", { className: "add", onsubmit: ev => {
     ev.preventDefault();
     const name = input.value.trim();
-    if (name) change(x => { x.extras.push({ name, checked: false, pc: false }); });
+    if (name) { draft = ""; extra(name, { added: true, done: null, gone: null }); }
   } }, input, el("button", { className: "primary", textContent: "Ajouter" })));
   if (inCart.length) box.append(el("h3", { textContent: "Dans le caddie" }), ...inCart);
 }
@@ -422,6 +455,7 @@ async function scan() {
           try { localStorage.setItem(LINK, JSON.stringify(pairing)); }
           catch { return say("Impossible d'enregistrer la liaison sur ce téléphone."); }
           render(); say("Téléphone lié au PC.");
+          share();
           return sync(true);
         }
         try {
@@ -448,7 +482,7 @@ async function start() {
     try { localStorage.setItem(KEY + ".bak", raw); } catch { /* rien de plus à faire */ }
     say("Les données de l'app étaient illisibles, elle repart de zéro. Reçois ta semaine depuis le PC.");
   }
-  state = L.roll(loaded.state, new Date());
+  state = L.migrateShared(L.roll(loaded.state, new Date()), new Date());
   save();
   render();
   document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; say(""); render(); scrollTo(0, 0); });
@@ -458,10 +492,12 @@ async function start() {
   $("#scanner").onclose = stopCamera;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopCamera();
-    else { state = L.roll(state, new Date()); save(); render(); sync(); }
+    else { state = L.roll(state, new Date()); save(); render(); sync(); share(); }
   });
   navigator.storage?.persist?.();
+  addEventListener("online", () => { share(); });
   sync();
+  share();
 }
 
 start().catch(() => say("L'app n'a pas pu se charger. Ouvre-la une première fois avec du réseau."));

@@ -197,8 +197,6 @@ export function roll(state, today) {
   state.resto ??= {};
   state.seasonal ??= true;
   for (const key of Object.keys(state.resto).filter(k => k < current)) delete state.resto[key];
-  state.synced ??= {};
-  for (const key of Object.keys(state.synced).filter(k => k < current)) delete state.synced[key];
   for (let n = 0; n < WEEKS; n++) state.weeks[mondayKey(today, n)] ??= emptyWeek();
   state.weeks[current].extras.push(...carried);
   const day = dayKey(today);
@@ -231,6 +229,8 @@ export function load(raw) {
       // Ajouts récents : une valeur abîmée est écartée sans perdre les repas.
       if (s.profiles !== undefined && !Array.isArray(s.profiles)) delete s.profiles;
       if (s.bought !== undefined && !isObject(s.bought)) delete s.bought;
+      if (s.shared !== undefined) s.shared = isObject(s.shared) ? mergeShared({}, {}, Object.values(s.shared)) : {};
+      if (s.pending !== undefined && !isObject(s.pending)) delete s.pending;
       if (s.profiles) s.profiles = [0, 1].map(n => cleanProfile(s.profiles[n], n));
       if (s.resto !== undefined && !(isObject(s.resto) && Object.values(s.resto).every(d => isObject(d)
         && Object.values(d).every(o => isObject(o) && Array.isArray(o.items))))) delete s.resto;
@@ -279,21 +279,16 @@ export async function receive(state, blob, catalog, today) {
   const known = new Map([...catalog, ...next.custom].map(r => [r.id, r]));
   const mealFrom = m => {
     if (m === null) return { recipe: null, people: 2 };
+    if (m.id === null && !m.recipe) return { recipe: null, people: 2, at: Number(m.at) || 0 };
     const recipe = m.recipe ?? known.get(m.id);
     if (!validRecipe(recipe)) throw new Error("Cet envoi contient un plat que l'iPhone ne connaît pas. Ferme complètement l'app, rouvre-la avec du réseau pour la mettre à jour, puis réessaie.");
     if (m.recipe) next.custom = [...next.custom.filter(r => r.id !== recipe.id), recipe];
-    return { recipe, people: Math.max(1, Math.min(20, Math.trunc(m.p) || 2)) };
+    return { recipe, people: Math.max(1, Math.min(20, Math.trunc(m.p) || 2)), ...m.at ? { at: Number(m.at) } : {} };
   };
   for (const sent of incoming) {
     const week = next.weeks[sent.monday];
     let meals = sent.meals;
-    if (sent.h) {
-      // Synchro : une semaine inchangée sur le PC garde les modifications faites sur le téléphone.
-      const last = next.synced[sent.monday];
-      if (!week || last === sent.h) continue;
-      next.synced[sent.monday] = sent.h;
-      if (!last && meals?.every(d => d.every(m => m === null))) meals = null;
-    }
+    if (!week) continue;  // semaine hors du calendrier : le téléphone ne change pas les repas, il reflète le PC
     if (meals) week.meals = meals.map(day => day.map(mealFrom));
     const before = week.extras;
     week.extras = [
@@ -303,6 +298,7 @@ export async function receive(state, blob, catalog, today) {
   }
   next.prices = p.prices;
   next.hidden = p.hidden.map(String);
+  Object.assign(next, applyMeals(next, catalog));
   next.seasonal = !!p.seasonal;
   if (Array.isArray(p.profiles)) {
     // Un profil ne remplace celui du téléphone que si le PC l'a modifié depuis le dernier envoi.
@@ -329,3 +325,94 @@ export async function decrypt(key, bytes) {
     return new Blob([await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, aes, bytes.slice(12))]);
   } catch { throw new Error("Impossible de lire la mise à jour : rescanne le QR de liaison sur le PC."); }
 }
+
+// --- Liste de courses partagée : un enregistrement chiffré par article, le dernier qui écrit gagne ---
+export const recordId = r => r.t === "m" ? `m|${r.date}|${r.slot}` : r.t === "x" ? `x|${r.name.toLowerCase()}` : r.t === "b" ? `b|${r.k}` : `w|${r.w}|${r.k}`;
+
+const text = x => typeof x === "string" && x.length > 0 && x.length <= 200;
+const dayOrNull = x => x === null || text(x);
+function validRecord(r) {
+  if (!isObject(r)) return false;
+  if (r.t === "m") return /^\d{4}-\d\d-\d\d$/.test(r.date) && SLOTS.includes(r.slot) && Number.isFinite(r.at)
+    && Number.isFinite(r.p) && dayOrNull(r.id) && (r.recipe === undefined || validRecipe(r.recipe));
+  if (r.t === "x") return text(r.name) && dayOrNull(r.done) && dayOrNull(r.gone);
+  if (r.t === "b") return text(r.k) && isObject(r.d) && Object.values(r.d).every(Number.isFinite);
+  return r.t === "w" && text(r.w) && text(r.k) && dayOrNull(r.label);
+}
+
+export function mergeShared(shared, pending, records) {
+  const next = { ...shared };
+  for (const r of records) if (validRecord(r) && !pending[recordId(r)]) next[recordId(r)] = r;
+  return next;
+}
+
+// Repas changés sur un téléphone : appliqués s'ils sont plus récents que ce qu'on a (le dernier gagne).
+export function applyMeals(state, catalog) {
+  const next = structuredClone(state);
+  const known = new Map([...catalog, ...(next.custom ?? [])].map(r => [r.id, r]));
+  for (const r of Object.values(next.shared ?? {})) {
+    if (r.t !== "m") continue;
+    const [y, m, d] = r.date.split("-").map(Number), date = new Date(y, m - 1, d);
+    const meals = next.weeks[mondayKey(date)]?.meals[(date.getDay() + 6) % 7], s = SLOTS.indexOf(r.slot);
+    if (!meals || !(r.at > (meals[s].at ?? 0))) continue;
+    const recipe = r.id === null ? null : r.recipe ?? known.get(r.id);
+    if (recipe === undefined) continue;
+    if (r.recipe) next.custom = [...(next.custom ?? []).filter(x => x.id !== recipe.id), recipe];
+    meals[s] = { recipe, people: Math.max(1, Math.min(20, Math.trunc(r.p) || 2)), at: r.at };
+  }
+  return next;
+}
+
+// Hors repas : ceux du PC pour la semaine, plus ceux ajoutés sur un téléphone. Coches et retraits expirent le lundi.
+export function sharedExtras(shared, pcNames, monday) {
+  const names = new Map(Object.values(shared).filter(r => r.t === "x" && r.added).map(r => [r.name.toLowerCase(), r.name]));
+  for (const name of pcNames) names.set(name.toLowerCase(), name);
+  const pc = new Set(pcNames.map(n => n.toLowerCase()));
+  return [...names].flatMap(([low, name]) => {
+    const r = shared[`x|${low}`];
+    const old = r?.done && r.done < monday;
+    if (r?.gone && (!pc.has(low) || r.gone >= monday)) return [];
+    if (old && !pc.has(low)) return [];
+    return [{ name, checked: !!r?.done && !old }];
+  }).sort((a, b) => a.name.localeCompare(b.name, "fr"));
+}
+
+export function boughtOf(shared) {
+  return Object.fromEntries(Object.values(shared).filter(r => r.t === "b").map(r => [r.k, r.d]));
+}
+
+// Une fois : les articles ajoutés sur ce téléphone avant le partage rejoignent la liste commune.
+export function migrateShared(state, today) {
+  const next = structuredClone(state);
+  next.shared ??= {}; next.pending ??= {};
+  for (const week of Object.values(next.weeks)) {
+    for (const e of week.extras.filter(e => !e.pc)) {
+      const r = { t: "x", name: String(e.name), added: true, done: e.checked ? dayKey(today) : null, gone: null };
+      next.shared[recordId(r)] = r;
+      next.pending[recordId(r)] = true;
+    }
+    week.extras = week.extras.filter(e => e.pc);
+  }
+  return next;
+}
+
+const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const hash = async s => b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
+const aesKey = key => crypto.subtle.importKey("raw", unb64(key), "AES-GCM", false, ["encrypt", "decrypt"]);
+// L'adresse du foyer et des articles découle de la clé de liaison : rien de nouveau à scanner, aucun nom en clair.
+export const roomOf = key => hash(`foyer|${key}`);
+export const itemOf = (key, id) => hash(`${key}|${id}`);
+export async function seal(key, record) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(key), new TextEncoder().encode(JSON.stringify(record)));
+  return b64(new Uint8Array([...iv, ...new Uint8Array(data)]));
+}
+export async function unseal(key, sealed) {
+  try {
+    const raw = unb64(sealed);
+    return JSON.parse(new TextDecoder().decode(
+      await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, await aesKey(key), raw.slice(12))));
+  } catch { return null; }
+}
+
