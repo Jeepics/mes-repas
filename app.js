@@ -16,7 +16,7 @@ function btn(text, label, onclick, props = {}) {
 function say(text) { $("#message").textContent = text || ""; $("#message").hidden = !text; }
 const euros = x => x.toLocaleString("fr", { style: "currency", currency: "EUR" });
 
-let catalog, baseTable, state, offset = 0, tab = "menu";
+let catalog, baseTable, state, offset = 0, tab = "today";
 
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
@@ -37,29 +37,113 @@ function avoid() {
   return ids;
 }
 
-function reroll(day, s) {
-  change(w => {
-    const inWeek = new Set(w.meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
-    const r = L.pick(recipes(), L.SLOTS[s], avoid(), Math.random, inWeek, w.meals[day][s].recipe?.id);
-    if (r) w.meals[day][s].recipe = r; else say("Aucune recette disponible pour ce repas.");
+function good() {
+  if (!state.seasonal) return null;
+  const [y, m, d] = L.mondayKey(new Date(), offset).split("-").map(Number);
+  const month = new Date(y, m - 1, d + 3).getMonth() + 1, t = table();
+  return r => L.inSeason(r, t, month);
+}
+const ICONS = { "végé": ["🥦", "végétarien"], poisson: ["🐟", "poisson"], viande: ["🥩", "viande"] };
+function kindIcon(r, t) {
+  const [icon, label] = ICONS[L.kind(r, t)];
+  const i = el("i", { className: "k", textContent: icon, title: label });
+  i.setAttribute("role", "img");
+  i.setAttribute("aria-label", label);
+  return i;
+}
+
+let undoTimer = null;
+function toast(text, undo) {
+  clearTimeout(undoTimer);
+  $("#toast span").textContent = text;
+  $("#toast button").onclick = () => { $("#toast").hidden = true; undo(); };
+  $("#toast").hidden = false;
+  undoTimer = setTimeout(() => $("#toast").hidden = true, 8000);
+}
+// Change un repas et propose de revenir en arrière.
+function changeMeal(day, s, text, fn) {
+  const monday = L.mondayKey(new Date(), offset), before = structuredClone(week().meals[day][s]);
+  change(w => fn(w.meals[day][s]));
+  if (JSON.stringify(week().meals[day][s]) !== JSON.stringify(before)) toast(text, () => {
+    if (state.weeks[monday]) { state.weeks[monday].meals[day][s] = before; save(); render(); }
   });
+}
+
+function reroll(day, s) {
+  const inWeek = new Set(week().meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
+  const r = L.pick(recipes(), L.SLOTS[s], avoid(), Math.random, inWeek, week().meals[day][s].recipe?.id, good());
+  if (!r) return say("Aucune recette disponible pour ce repas.");
+  changeMeal(day, s, week().meals[day][s].recipe ? "Plat remplacé." : "Plat ajouté.", m => { m.recipe = r; });
+}
+
+function dateKey(day) {
+  const [y, m, d] = L.mondayKey(new Date(), offset).split("-").map(Number);
+  const date = new Date(y, m - 1, d + day);
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+}
+const me = () => (state.me === 0 || state.me === 1) && state.profiles?.[state.me] || null;
+
+function restoDialog(day, s) {
+  const date = dateKey(day), slot = L.SLOTS[s], now = state.resto[date]?.[slot], d = $("#resto");
+  const types = Object.entries(L.RESTOS).map(([key, r], n) => el("label", { className: "pick" },
+    el("input", { type: "radio", name: "type", value: key, checked: now ? now.type === key : n === 1 }), " " + r.label));
+  const dishes = L.DISHES.map(x => el("label", { className: "pick" },
+    el("input", { type: "checkbox", name: "item", value: x, checked: now ? now.items.includes(x) : x === "plat" }), " " + x));
+  const total = el("p", { className: "nutri" });
+  const read = () => ({ type: d.querySelector("[name=type]:checked").value, items: [...d.querySelectorAll("[name=item]:checked")].map(i => i.value) });
+  const update = () => { const r = read(); total.textContent = `Environ ${L.restoKcal(r.type, r.items)} kcal (estimation)`; };
+  const done = value => {
+    state = L.roll(state, new Date());
+    const entry = state.resto[date] ??= {};
+    if (value) entry[slot] = value; else delete entry[slot];
+    d.close(); save(); render();
+  };
+  d.replaceChildren(el("h2", { textContent: `Au resto, ${DAYS[day]} ${slot}` }), el("div", { onchange: update }, ...types, el("h3", { textContent: "Pris" }), ...dishes), total,
+    btn("Enregistrer", "Enregistrer le resto", () => done(read()), { className: "primary big" }),
+    ...now ? [btn("Pas de resto", "Retirer le resto", () => done(null), { className: "big" })] : [],
+    btn("Annuler", "Annuler", () => d.close(), { className: "big" }));
+  update();
+  d.showModal();
+}
+
+function sheet(meal, day, s, t) {
+  const d = $("#actions"), r = meal.recipe;
+  const act = (text, run, props = {}) => btn(text, text, () => { d.close(); run(); }, { className: "big", ...props });
+  const items = [el("h2", { textContent: `${DAYS[day]} ${L.SLOTS[s]}` })];
+  if (r) items.push(act("Voir la recette", () => detail(r, meal.people, t)));
+  items.push(act("Choisir un autre plat", () => reroll(day, s)));
+  if (me()) items.push(act("Au resto", () => restoDialog(day, s)));
+  if (r) {
+    const people = el("select", { onchange: e => { d.close(); change(w => { w.meals[day][s].people = +e.target.value; }); } });
+    for (let n = 1; n <= 20; n++) people.add(new Option(`${n} pers.`, n, false, n === meal.people));
+    items.push(el("label", { className: "field" }, "Nombre de personnes", people),
+      act("Retirer ce repas", () => changeMeal(day, s, "Repas retiré.", m => { m.recipe = null; }), { className: "big danger" }));
+  }
+  d.replaceChildren(...items, act("Fermer", () => {}));
+  d.showModal();
 }
 
 function mealCard(meal, day, s, t) {
   const slot = L.SLOTS[s], where = `${DAYS[day]} ${slot}`, r = meal.recipe;
-  if (!r) return el("div", { className: "meal " + slot }, el("div", { className: "none" },
-    el("span", { textContent: `${slot} : pas de repas` }), btn("+", `Ajouter un plat, ${where}`, () => reroll(day, s))));
-  const c = L.mealCost(r, meal.people, t);
-  const price = c.missing.length === r.ingredients.length ? "prix inconnu" : "≈ " + euros(c.leclerc) + (c.missing.length ? " + ?" : "");
-  const people = el("select", { onchange: e => change(w => { w.meals[day][s].people = +e.target.value; }) });
-  people.setAttribute("aria-label", `Convives, ${where}`);
-  for (let n = 1; n <= 20; n++) people.add(new Option(`${n} pers.`, n, false, n === meal.people));
-  return el("div", { className: "meal " + slot },
-    el("button", { type: "button", className: "name", onclick: () => detail(r, meal.people, t) }, r.name,
-      el("small", { textContent: `${slot} · ${r.minutes} min · ${price}` })),
-    el("div", { className: "tools" }, people,
-      btn("↻", `Autre plat, ${where}`, () => reroll(day, s)),
-      btn("✕", `Pas de repas, ${where}`, () => change(w => { w.meals[day][s].recipe = null; }))));
+  const out = me() ? state.resto[dateKey(day)]?.[slot] : null;
+  const more = btn("⋯", `Actions, ${where}`, () => sheet(meal, day, s, t), { className: "more" });
+  if (!r && !out) return el("div", { className: "meal " + slot }, el("div", { className: "none" },
+    el("span", { textContent: `${slot} : pas de repas` }), btn("+", `Ajouter un plat, ${where}`, () => reroll(day, s)), ...me() ? [more] : []));
+  let title, info;
+  if (out) {
+    title = `Au resto : ${L.RESTOS[out.type]?.label}`;
+    info = `${slot} · ${L.restoKcal(out.type, out.items)} kcal`;
+  } else {
+    const c = L.mealCost(r, meal.people, t);
+    title = r.name;
+    info = `${slot} · ${r.minutes} min · ` + (c.missing.length === r.ingredients.length ? "prix inconnu" : "≈ " + euros(c.leclerc) + (c.missing.length ? " + ?" : ""));
+  }
+  const open = () => out ? restoDialog(day, s) : detail(r, meal.people, t);
+  const card = el("div", { className: "meal full " + slot }, ...out ? [] : [kindIcon(r, t)],
+    el("button", { type: "button", className: "name", textContent: title }),
+    el("div", { className: "meta" }, el("span", { textContent: info }), more));
+  card.onclick = e => { if (!e.target.closest("button.more")) open(); };
+  return card;
 }
 
 function detail(r, people, t) {
@@ -75,24 +159,41 @@ function detail(r, people, t) {
   d.scrollTop = 0;
 }
 
+// En-tête d'un jour : le total du foyer, ou le suivi de la personne avec sa jauge.
+function dayHead(day, d, t, label = DAYS[d]) {
+  const info = el("span"), profile = me();
+  const head = el("div", { className: "day" + (offset === 0 && d === (new Date().getDay() + 6) % 7 ? " today" : "") }, el("b", { textContent: label }), info);
+  if (profile) {
+    const total = L.dayTotal(day, state.resto[dateKey(d)], t), goal = L.target(profile), part = goal && Math.round(goal * 0.7);
+    info.append(el("strong", { textContent: `${profile.name} : ${total.kcal} kcal` }),
+      (part ? ` sur ${part}` : "") + (total.missing.length ? ` · sans ${total.missing.join(" ni ")}` : ""));
+    if (part) head.append(el("div", { className: "gauge" + (total.kcal > part ? " over" : "") },
+      el("i", { style: `width:${Math.min(100, 100 * total.kcal / part)}%` })));
+    return head;
+  }
+  const meals = day.filter(m => m.recipe).map(m => L.nutrition(m.recipe, t));
+  if (meals.length) {
+    const sum = k => Math.round(meals.reduce((a, n) => a + n[k], 0));
+    info.append(el("strong", { textContent: `${Math.round(sum("kcal") / 10) * 10} kcal` }),
+      ` P ${sum("p")} · G ${sum("g")} · L ${sum("l")}` + (!day[0].recipe ? " · soir seulement" : !day[1].recipe ? " · midi seulement" : ""));
+  }
+  return head;
+}
+
+function renderToday(w, t) {
+  const d = (new Date().getDay() + 6) % 7, day = w.meals[d];
+  $("#view-today").replaceChildren(
+    dayHead(day, d, t, new Date().toLocaleDateString("fr", { weekday: "long", day: "numeric", month: "long" })),
+    mealCard(day[0], d, 0, t), mealCard(day[1], d, 1, t));
+}
+
 function renderMenu(w, t) {
   const box = $("#view-menu");
   box.replaceChildren();
-  const today = (new Date().getDay() + 6) % 7;
-  w.meals.forEach((day, d) => {
-    const meals = day.filter(m => m.recipe).map(m => L.nutrition(m.recipe, t));
-    const info = el("span");
-    if (meals.length) {
-      const sum = k => Math.round(meals.reduce((a, n) => a + n[k], 0));
-      info.append(el("strong", { textContent: `${Math.round(sum("kcal") / 10) * 10} kcal` }),
-        ` P ${sum("p")} · G ${sum("g")} · L ${sum("l")}` + (!day[0].recipe ? " · soir seulement" : !day[1].recipe ? " · midi seulement" : ""));
-    }
-    box.append(el("div", { className: "day" + (offset === 0 && d === today ? " today" : "") }, el("b", { textContent: DAYS[d] }), info),
-      mealCard(day[0], d, 0, t), mealCard(day[1], d, 1, t));
-  });
+  w.meals.forEach((day, d) => box.append(dayHead(day, d, t), mealCard(day[0], d, 0, t), mealCard(day[1], d, 1, t)));
   box.append(btn("Nouvelle semaine", "Nouvelle semaine", () => {
     if (w.meals.flat().some(m => m.recipe) && !confirm("Remplacer les repas de cette semaine ?")) return;
-    change(x => { x.meals = L.generate(recipes(), avoid(), Math.random); x.checked = {}; });
+    change(x => { x.meals = L.generate(recipes(), avoid(), Math.random, good()); x.checked = {}; });
     scrollTo(0, 0);
   }, { className: "primary big" }));
 }
@@ -104,9 +205,29 @@ function check(text, done, toggle, ...extra) {
 
 function renderList(w, t) {
   const box = $("#view-list");
-  box.replaceChildren();
-  const planned = w.meals.flat().filter(m => m.recipe);
-  const groups = L.buildList(planned.map(m => [m.recipe, m.people]));
+  box.replaceChildren(btn(state.shop ? "Quitter le mode magasin" : "Mode magasin", "Mode magasin",
+    () => { state.shop = !state.shop; save(); render(); }, { className: state.shop ? "big primary" : "big" }));
+  box.classList.toggle("shop", !!state.shop);
+  const inCart = [];
+  const seven = !state.byWeek, today = new Date();
+  const days = Array.from({ length: 7 }, (_, n) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + n);
+    const meals = state.weeks[L.mondayKey(date)].meals[(date.getDay() + 6) % 7];
+    return [L.dayKey(date), meals.filter(m => m.recipe).map(m => [m.recipe, m.people])];
+  });
+  const long = date => date.toLocaleDateString("fr", { day: "numeric", month: "long" });
+  const mode = (text, byWeek) => btn(text, text, () => { state.byWeek = byWeek; save(); render(); }, { className: seven === !byWeek ? "on" : "" });
+  box.append(el("nav", { className: "seg" }, mode("7 prochains jours", false), mode("Semaine", true)));
+  if (seven) box.append(el("h3", { textContent: `Courses du ${long(today)} au ${long(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 6))}` }));
+  const planned = seven ? days.flatMap(([, meals]) => meals.map(([recipe, people]) => ({ recipe, people }))) : w.meals.flat().filter(m => m.recipe);
+  const groups = seven ? L.needList(days, state.bought) : L.buildList(planned.map(m => [m.recipe, m.people]));
+  const isDone = i => seven ? i.done : w.checked[i.key] === i.label;
+  const tick = i => change(x => {
+    if (!seven) {
+      if (x.checked[i.key] === i.label) delete x.checked[i.key]; else x.checked[i.key] = i.label;
+    } else if (i.done) delete state.bought[i.key];
+    else state.bought[i.key] = Object.fromEntries(days.map(([d, meals]) => [d, L.quantities(meals)[i.key]]).filter(([, q]) => q));
+  });
   if (planned.length) {
     const costs = planned.map(m => L.mealCost(m.recipe, m.people, t));
     const sum = k => costs.reduce((a, c) => a + c[k], 0);
@@ -120,16 +241,18 @@ function renderList(w, t) {
   const items = groups.flatMap(g => g.items);
   const total = items.length + w.extras.length;
   if (total) {
-    const done = items.filter(i => w.checked[i.key] === i.label).length + w.extras.filter(x => x.checked).length;
+    const done = items.filter(isDone).length + w.extras.filter(x => x.checked).length;
     box.append(el("div", { className: "progress" },
       el("div", {}, el("i", { style: `width:${100 * done / total}%` })),
       el("small", { textContent: done === total ? "Tout est dans le panier 🥕" : `${done} / ${total} dans le caddie` })));
   } else box.append(el("p", { className: "muted", textContent: "Ajoute des repas, ou reçois ta semaine du PC, pour voir la liste." }));
   for (const g of groups) {
-    box.append(el("h3", { textContent: g.aisle }));
-    for (const i of g.items) box.append(check(i.label, w.checked[i.key] === i.label, () => change(x => {
-      if (x.checked[i.key] === i.label) delete x.checked[i.key]; else x.checked[i.key] = i.label;
-    })));
+    const rows = [];
+    for (const i of g.items) {
+      const done = isDone(i);
+      (state.shop && done ? inCart : rows).push(check(i.label, done, () => tick(i)));
+    }
+    if (rows.length) box.append(el("h3", { textContent: g.aisle }), ...rows);
   }
   box.append(el("h3", { textContent: "Hors repas" }));
   w.extras.forEach((e, n) => box.append(check(e.name, e.checked, () => change(x => { x.extras[n].checked = !x.extras[n].checked; }),
@@ -141,6 +264,41 @@ function renderList(w, t) {
     const name = input.value.trim();
     if (name) change(x => { x.extras.push({ name, checked: false, pc: false }); });
   } }, input, el("button", { className: "primary", textContent: "Ajouter" })));
+  if (inCart.length) box.append(el("h3", { textContent: "Dans le caddie" }), ...inCart);
+}
+
+function renderProfile() {
+  const box = $("#view-profile");
+  const who = el("select", { onchange: e => { state.me = e.target.value === "" ? null : +e.target.value; save(); render(); } });
+  who.add(new Option("Foyer (sans suivi)", ""));
+  [0, 1].forEach(n => who.add(new Option(state.profiles?.[n]?.name ?? `Personne ${n + 1}`, n)));
+  who.value = state.me ?? "";
+  box.replaceChildren(el("label", { className: "field" }, "Sur ce téléphone, je suis", who));
+  if (state.me !== 0 && state.me !== 1) return box.append(el("p", { className: "muted", textContent: "Choisis ton nom pour suivre tes calories et noter tes restos." }));
+  const p = state.profiles?.[state.me] ?? L.cleanProfile({}, state.me);
+  const set = (key, value) => {
+    state.profiles ??= [0, 1].map(n => L.cleanProfile({}, n));
+    const next = L.cleanProfile({ ...p, [key]: value }, state.me);
+    say(value !== "" && next[key] === null ? "Valeur hors limites." : "");
+    state.profiles[state.me] = next;
+    save(); render();
+  };
+  const field = (label, key, props = {}) => el("label", { className: "field" }, label,
+    el("input", { value: p[key] ?? "", onchange: e => set(key, e.target.value), ...props }));
+  const choice = (label, key, options) => {
+    const s = el("select", { onchange: e => set(key, e.target.value) });
+    for (const [value, text] of options) s.add(new Option(text, value));
+    s.value = p[key];
+    return el("label", { className: "field" }, label, s);
+  };
+  const goal = L.target(p);
+  box.append(field("Prénom", "name", { maxLength: 20 }),
+    choice("Sexe", "sex", [["", "à choisir"], ["f", "femme"], ["h", "homme"]]),
+    field("Âge", "age", { inputMode: "numeric" }), field("Taille (cm)", "height", { inputMode: "numeric" }),
+    field("Poids (kg)", "weight", { inputMode: "decimal" }),
+    choice("Activité", "activity", Object.keys(L.ACTIVITIES).map(x => [x, x])),
+    choice("Objectif", "goal", Object.keys(L.GOALS).map(x => [x, x === "maintenir" ? "maintenir le poids" : x + " du poids"])),
+    el("p", { className: "nutri", textContent: goal ? `Repère : ${goal} kcal par jour, dont ${Math.round(goal * 0.7)} pour le midi et le soir (estimation, pas un avis médical).` : "Complète sexe, âge, taille et poids pour voir ton repère." }));
 }
 
 function render() {
@@ -148,17 +306,19 @@ function render() {
     const [, m, d] = L.mondayKey(new Date(), n).split("-");
     return btn(`${d}/${m}`, `Semaine du ${d}/${m}`, () => { offset = n; render(); }, { className: n === offset ? "on" : "" });
   }));
+  if (tab === "today" || (tab === "list" && !state.byWeek)) offset = 0;
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.tab === tab);
-  for (const v of ["menu", "list", "settings"]) $(`#view-${v}`).hidden = v !== tab;
-  $("#weeks").hidden = tab === "settings";
+  for (const v of ["today", "menu", "list", "profile", "settings"]) $(`#view-${v}`).hidden = v !== tab;
+  $("#weeks").hidden = tab !== "menu" && !(tab === "list" && state.byWeek);
   const t = table();
   const linked = !!link();
   $("#sync-state").textContent = linked
     ? "Téléphone lié : les nouveautés du PC arrivent à l'ouverture de l'app."
     : "Sur le PC, clique sur « QR code mobile », puis scanne le code affiché.";
   $("#refresh").hidden = !linked;
-  renderMenu(week(), t);
+  if (tab === "today") renderToday(week(), t); else renderMenu(week(), t);
   renderList(week(), t);
+  renderProfile();
 }
 
 // --- Synchro par internet ---
@@ -179,7 +339,7 @@ async function sync(asked) {
       bytes = new Uint8Array(await r.arrayBuffer());
     } catch { if (asked) say("Pas de connexion : réessaie plus tard."); return; }
     const next = await L.receive(state, await L.decrypt(l.key, bytes), catalog, new Date());
-    const changed = JSON.stringify(next.weeks) !== JSON.stringify(state.weeks);
+    const changed = JSON.stringify([next.weeks, next.profiles]) !== JSON.stringify([state.weeks, state.profiles]);
     state = next;
     save(); render();
     if (changed) say("Menu mis à jour."); else if (asked) say("Déjà à jour.");

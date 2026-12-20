@@ -27,6 +27,28 @@ export function buildList(meals) {
   })).filter(g => g.items.length);
 }
 
+export function quantities(meals) {
+  const out = {};
+  for (const [recipe, people] of meals)
+    for (const i of recipe.ingredients) {
+      const key = `${i.name.toLowerCase()}|${i.unit}`;
+      out[key] = (out[key] ?? 0) + i.qty * people;
+    }
+  return out;
+}
+
+// Liste glissante, miroir de shopping.need_list : ce qui a été acheté pour un jour ne compte plus pour ce jour.
+export function needList(days, bought) {
+  const all = days.flatMap(([, meals]) => meals), wanted = quantities(all), left = {}, units = {};
+  for (const [day, meals] of days)
+    for (const [key, qty] of Object.entries(quantities(meals))) left[key] = (left[key] ?? 0) + Math.max(0, qty - (bought[key]?.[day] ?? 0));
+  for (const [r] of all) for (const i of r.ingredients) units[`${i.name.toLowerCase()}|${i.unit}`] ??= i;
+  return buildList(all).map(g => ({ ...g, items: g.items.map(item => {
+    const done = left[item.key] < 1e-6, u = units[item.key];
+    return { ...item, done, label: !done && wanted[item.key] - left[item.key] > 1e-6 ? label(u.name, left[item.key], u.unit) : item.label };
+  }) }));
+}
+
 function* rows(recipe, table, missing) {
   for (const i of recipe.ingredients) {
     const row = table[i.name.toLowerCase()];
@@ -51,26 +73,101 @@ export function nutrition(recipe, table) {
   return out;
 }
 
-export function pick(recipes, slot, avoid, random, week = new Set(), current = null) {
+// Miroir de costs.kind.
+const MEAT = /(?<![\p{L}])(poulet|dinde|b(?:œ|oe)uf|porc|veau|agneau|canard|lardon|jambon|saucisse|chorizo|merguez|viande)s?(?![\p{L}])/u;
+const FISH = /(?<![\p{L}])(poisson|saumon|thon|cabillaud|crevette|merlu|colin|sardine|anchois|moule|truite|maquereau|crabe)s?(?![\p{L}])/u;
+export function kind(recipe, table) {
+  const found = new Set();
+  for (const i of recipe.ingredients) {
+    const name = i.name.toLowerCase();
+    if (name.includes("bouillon")) continue;
+    const row = table[name];
+    if (row) found.add(row.kind);
+    else if (FISH.test(name)) found.add("poisson");
+    else if (MEAT.test(name) || i.aisle === "Viandes et poissons") found.add("viande");
+  }
+  return found.has("viande") ? "viande" : found.has("poisson") ? "poisson" : "végé";
+}
+
+export function inSeason(recipe, table, month) {
+  return recipe.ingredients.every(i => table[i.name.toLowerCase()]?.months?.includes(month) ?? true);
+}
+
+export function pick(recipes, slot, avoid, random, week = new Set(), current = null, good = null) {
   const fitting = recipes.filter(r => r.slots.includes(slot));
-  for (const pool of [fitting.filter(r => !avoid.has(r.id) && !week.has(r.id)), fitting.filter(r => !week.has(r.id)),
+  const preferred = good ? fitting.filter(good) : [];
+  for (const pool of [preferred.filter(r => !avoid.has(r.id) && !week.has(r.id)), preferred.filter(r => !week.has(r.id)),
+                      fitting.filter(r => !avoid.has(r.id) && !week.has(r.id)), fitting.filter(r => !week.has(r.id)),
                       fitting.filter(r => r.id !== current), fitting])
     if (pool.length) return pool[Math.floor(random() * pool.length)];
   return null;
 }
 
-export function generate(recipes, avoid, random) {
+export function generate(recipes, avoid, random, good = null) {
   const used = new Set();
   return Array.from({ length: 7 }, () => SLOTS.map(slot => {
-    const recipe = pick(recipes, slot, avoid, random, used);
+    const recipe = pick(recipes, slot, avoid, random, used, null, good);
     if (recipe) used.add(recipe.id);
     return { recipe, people: 2 };
   }));
 }
 
+// --- Profils et resto. target() est le miroir de mesrepas/profiles.py ---
+export const ACTIVITIES = { "sédentaire": 1.2, "léger": 1.375, "modéré": 1.55, "intense": 1.725 };
+export const GOALS = { "perdre": -400, "maintenir": 0, "prendre": 300 };
+const NUMBERS = { age: [10, 110], height: [100, 230], weight: [30, 250] };
+export function cleanProfile(data, index) {
+  const d = isObject(data) ? data : {};
+  const p = {
+    name: String(d.name ?? "").trim().slice(0, 20) || `Personne ${index + 1}`,
+    sex: ["f", "h"].includes(d.sex) ? d.sex : "",
+    activity: Object.hasOwn(ACTIVITIES, d.activity) ? d.activity : "léger",
+    goal: Object.hasOwn(GOALS, d.goal) ? d.goal : "maintenir",
+  };
+  for (const [key, [low, high]] of Object.entries(NUMBERS)) {
+    const x = d[key] === "" || d[key] == null ? NaN : Number(String(d[key]).replace(",", "."));
+    p[key] = x >= low && x <= high ? x : null;
+  }
+  return p;
+}
+export function target(p) {
+  if (!p.sex || !p.age || !p.height || !p.weight) return null;
+  const base = 10 * p.weight + 6.25 * p.height - 5 * p.age + (p.sex === "h" ? 5 : -161);
+  return Math.max(1200, Math.round(base * ACTIVITIES[p.activity ?? "léger"] + GOALS[p.goal ?? "maintenir"]));
+}
+
+export const DISHES = ["apéritif", "entrée", "plat", "dessert", "café"];
+// kcal moyennes estimées, dans l'ordre de DISHES.
+export const RESTOS = {
+  fastfood: { label: "Fast-food", kcal: [200, 300, 900, 350, 5] },
+  bistro: { label: "Bistro", kcal: [250, 250, 800, 400, 5] },
+  gastro: { label: "Gastro", kcal: [300, 200, 700, 400, 100] },
+  pouce: { label: "Sur le pouce", kcal: [150, 150, 550, 350, 5] },
+};
+export function restoKcal(type, items) {
+  return DISHES.reduce((sum, d, n) => sum + (items.includes(d) ? RESTOS[type]?.kcal[n] ?? 0 : 0), 0);
+}
+// Midi et soir d'une personne : le resto noté remplace le plat du foyer.
+export function dayTotal(meals, resto, table) {
+  let kcal = 0;
+  const missing = [];
+  SLOTS.forEach((slot, s) => {
+    const out = resto?.[slot];
+    if (out) kcal += restoKcal(out.type, out.items);
+    else if (meals[s].recipe) kcal += nutrition(meals[s].recipe, table).kcal;
+    else missing.push(slot);
+  });
+  return { kcal: Math.round(kcal), missing };
+}
+
 // Dates locales : toISOString() donnerait la veille entre minuit et 1h ou 2h en France.
 export function mondayKey(date, offsetWeeks = 0) {
   const d = new Date(date.getFullYear(), date.getMonth(), date.getDate() - (date.getDay() + 6) % 7 + 7 * offsetWeeks);
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+}
+
+export function dayKey(date, offset = 0) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset);
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
 }
 
@@ -80,15 +177,25 @@ export function roll(state, today) {
   state.v = 1;
   state.weeks ??= {}; state.history ??= {}; state.hidden ??= []; state.custom ??= []; state.prices ??= {};
   const current = mondayKey(today);
+  const carried = [];
   for (const key of Object.keys(state.weeks).filter(k => k < current)) {
+    carried.push(...(state.weeks[key].extras ?? []).filter(e => !e.checked));
     const ids = state.weeks[key].meals.flat().filter(m => m.recipe).map(m => m.recipe.id);
     if (ids.length) state.history[key] = ids;
     delete state.weeks[key];
   }
   for (const key of Object.keys(state.history).sort().slice(0, -3)) delete state.history[key];
+  state.resto ??= {};
+  state.seasonal ??= true;
+  for (const key of Object.keys(state.resto).filter(k => k < current)) delete state.resto[key];
   state.synced ??= {};
   for (const key of Object.keys(state.synced).filter(k => k < current)) delete state.synced[key];
   for (let n = 0; n < WEEKS; n++) state.weeks[mondayKey(today, n)] ??= emptyWeek();
+  state.weeks[current].extras.push(...carried);
+  const day = dayKey(today);
+  state.bought = Object.fromEntries(Object.entries(state.bought ?? {})
+    .map(([k, days]) => [k, Object.fromEntries(Object.entries(days ?? {}).filter(([d]) => d >= day))])
+    .filter(([, days]) => Object.keys(days).length));
   return state;
 }
 
@@ -111,7 +218,15 @@ export function load(raw) {
       && Object.values(s.weeks).every(w => isObject(w) && isObject(w.checked) && Array.isArray(w.extras)
         && Array.isArray(w.meals) && w.meals.length === 7 && w.meals.every(d => Array.isArray(d) && d.length === 2
           && d.every(m => isObject(m) && Number.isFinite(m.people) && (m.recipe === null || validRecipe(m.recipe)))));
-    if (ok) return { state: s, corrupt: false };
+    if (ok) {
+      // Ajouts récents : une valeur abîmée est écartée sans perdre les repas.
+      if (s.profiles !== undefined && !Array.isArray(s.profiles)) delete s.profiles;
+      if (s.bought !== undefined && !isObject(s.bought)) delete s.bought;
+      if (s.profiles) s.profiles = [0, 1].map(n => cleanProfile(s.profiles[n], n));
+      if (s.resto !== undefined && !(isObject(s.resto) && Object.values(s.resto).every(d => isObject(d)
+        && Object.values(d).every(o => isObject(o) && Array.isArray(o.items))))) delete s.resto;
+      return { state: s, corrupt: false };
+    }
   } catch { /* traité ci-dessous */ }
   return { state: {}, corrupt: true };
 }
@@ -179,6 +294,15 @@ export async function receive(state, blob, catalog, today) {
   }
   next.prices = p.prices;
   next.hidden = p.hidden.map(String);
+  next.seasonal = !!p.seasonal;
+  if (Array.isArray(p.profiles)) {
+    // Un profil ne remplace celui du téléphone que si le PC l'a modifié depuis le dernier envoi.
+    next.profiles = [0, 1].map(n => {
+      const sent = p.profiles[n], mine = next.profiles?.[n];
+      return mine && next.profileSeen?.[n] === sent?.h ? mine : cleanProfile(sent, n);
+    });
+    next.profileSeen = [0, 1].map(n => String(p.profiles[n]?.h ?? ""));
+  }
   return next;
 }
 
