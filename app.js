@@ -49,12 +49,13 @@ function mealRecord(date, s, meal) {
   return { t: "m", date, slot: L.SLOTS[s], id: r?.id ?? null, p: meal.people, at: Date.now(),
            ...r && !shipped.has(r.id) ? { recipe: r } : {} };
 }
+const peopleFor = meal => meal.recipe ? meal.people : L.householdSize(state);
 function setMeal(date, s, meal) { put(mealRecord(date, s, meal)); }
 function fillWeeks() {
   state = L.roll(state, new Date());
   const found = L.fillEmpty(state, recipes(), table(), new Date());
   if (!found.length) return say("Les 4 semaines sont déjà remplies.");
-  put(...found.map(f => mealRecord(f.date, f.s, { recipe: f.recipe, people: 2 })));
+  put(...found.map(f => mealRecord(f.date, f.s, f)));
   say(`${found.length} repas ajoutés.`);
 }
 
@@ -68,13 +69,14 @@ function toast(message, undo) {
 }
 function changeMeal(day, s, recipe, message) {
   const date = dateKey(day), before = structuredClone(week().meals[day][s]);
-  setMeal(date, s, { recipe, people: before.people });
+  setMeal(date, s, { recipe, people: peopleFor(before) });
   toast(message, () => setMeal(date, s, before));
 }
-function reroll(day, s) {
+function reroll(day, s, wanted) {
   const meals = week().meals, now = meals[day][s].recipe;
   const inWeek = new Set(meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
-  const fitting = L.compatible(recipes(), meals[day][1 - s].recipe, table());
+  const t = table();
+  const fitting = L.compatible(recipes(), meals[day][1 - s].recipe, t).filter(r => !wanted || L.kind(r, t) === wanted);
   const r = L.pick(fitting, L.SLOTS[s], avoid(), Math.random, inWeek, now?.id, good());
   if (!r) return say("Aucune recette disponible pour ce repas.");
   changeMeal(day, s, r, now ? "Plat remplacé." : "Plat ajouté.");
@@ -132,7 +134,11 @@ function sheet(meal, day, s, t) {
   const act = (text, run, props = {}) => btn(text, text, () => { d.close(); run(); }, { className: "big", ...props });
   const items = [el("h2", { textContent: `${DAYS[day]} ${L.SLOTS[s]}` })];
   if (r) items.push(act("Voir la recette", () => detail(r, meal.people, t)));
-  items.push(act("Choisir un autre plat", () => reroll(day, s)));
+  // Le type pris par l'autre repas du jour est grisé : jamais deux viandes ni deux poissons.
+  const other = week().meals[day][1 - s].recipe, taken = other && L.kind(other, t);
+  const kinds = [["végé", "🥦 Végé"], ["viande", "🥩 Viande"], ["poisson", "🐟 Poisson"]].map(([k, text]) =>
+    act(text, () => reroll(day, s, k), { className: "", disabled: k !== "végé" && k === taken }));
+  items.push(act("Choisir un autre plat", () => reroll(day, s)), el("div", { className: "kinds" }, ...kinds));
   {
     const out = state.resto[dateKey(day)]?.[L.SLOTS[s]];
     items.push(act("Au resto", () => restoDialog(day, s)));
@@ -386,6 +392,7 @@ function render() {
   $("#home-create").hidden = !!l || !window.qrcode;
   $("#home-show").hidden = !l || !window.qrcode;
   $("#seasonal").checked = state.seasonal !== false;
+  $("#household").value = L.householdSize(state);
   if (tab === "today") renderToday(week(), t); else renderMenu(week(), t);
   renderList(week(), t);
   renderProfile();
@@ -422,7 +429,7 @@ function fridgeDialog() {
     const found = L.fridge(recipes(), [...stock]).slice(0, 12);
     results.replaceChildren(...found.length ? found.map(({ recipe, used }) => btn(`${recipe.name} · ${used.join(", ")}`, `Placer ${recipe.name}`, () => {
       const [y, m, day] = when.value.split("-").map(Number), date = new Date(y, m - 1, day), s = L.SLOTS.indexOf(slot.value);
-      const people = state.weeks[L.mondayKey(date)].meals[(date.getDay() + 6) % 7][s].people;
+      const people = peopleFor(state.weeks[L.mondayKey(date)].meals[(date.getDay() + 6) % 7][s]);
       d.close();
       setMeal(when.value, s, { recipe, people });
       say(`${recipe.name} placé.`);
@@ -586,6 +593,8 @@ async function start() {
   render();
   document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; say(""); render(); scrollTo(0, 0); });
   $("#scan").onclick = scan;
+  for (let n = 1; n <= 20; n++) $("#household").add(new Option(`${n} pers.`, n));
+  $("#household").onchange = e => { put(...L.resize(state, +e.target.value, catalog, new Date())); say("Repas à venir ajustés."); };
   $("#seasonal").onchange = e => { state.seasonal = e.target.checked; save(); render(); };
   $("#home-create").onclick = createHome;
   $("#home-show").onclick = showHome;

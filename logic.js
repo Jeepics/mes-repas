@@ -327,12 +327,13 @@ export async function decrypt(key, bytes) {
 }
 
 // --- Liste de courses partagée : un enregistrement chiffré par article, le dernier qui écrit gagne ---
-export const recordId = r => r.t === "m" ? `m|${r.date}|${r.slot}` : r.t === "x" ? `x|${r.name.toLowerCase()}` : r.t === "b" ? `b|${r.k}` : `w|${r.w}|${r.k}`;
+export const recordId = r => r.t === "h" ? "h|people" : r.t === "m" ? `m|${r.date}|${r.slot}` : r.t === "x" ? `x|${r.name.toLowerCase()}` : r.t === "b" ? `b|${r.k}` : `w|${r.w}|${r.k}`;
 
 const text = x => typeof x === "string" && x.length > 0 && x.length <= 200;
 const dayOrNull = x => x === null || text(x);
 function validRecord(r) {
   if (!isObject(r)) return false;
+  if (r.t === "h") return Number.isInteger(r.n) && r.n >= 1 && r.n <= 20;
   if (r.t === "m") return /^\d{4}-\d\d-\d\d$/.test(r.date) && SLOTS.includes(r.slot) && Number.isFinite(r.at)
     && Number.isFinite(r.p) && dayOrNull(r.id) && (r.recipe === undefined || validRecipe(r.recipe));
   if (r.t === "x") return text(r.name) && dayOrNull(r.done) && dayOrNull(r.gone);
@@ -405,7 +406,7 @@ export function fillEmpty(state, recipes, table, today, random = Math.random, fi
         const r = pick(compatible(recipes, chosen[1 - s], table), SLOTS[s], used, random, inWeek, null, good);
         if (!r) return;
         chosen[s] = r; used.add(r.id); inWeek.add(r.id);
-        out.push({ date: dayKey(new Date(y, mo - 1, d), i), s, recipe: r, people: meal.people });
+        out.push({ date: dayKey(new Date(y, mo - 1, d), i), s, recipe: r, people: meal.kept ?? householdSize(state) });
       });
     });
   }
@@ -417,7 +418,7 @@ export function renewNext(state, recipes, table, today, random = Math.random) {
   const next = structuredClone(state), old = [];
   for (let n = 1; n < WEEKS; n++)
     for (const day of next.weeks[mondayKey(today, n)].meals)
-      day.forEach((meal, s) => { if (meal.recipe) { old.push(meal.recipe.id); day[s] = { recipe: null, people: meal.people }; } });
+      day.forEach((meal, s) => { if (meal.recipe) { old.push(meal.recipe.id); day[s] = { recipe: null, people: meal.people, kept: meal.people }; } });
   return fillEmpty(next, recipes, table, today, random, 1, old);
 }
 
@@ -446,6 +447,23 @@ export function takeover(state, catalog, today) {
       records.push({ t: "x", name: e.name, added: true, done: known?.done ?? null, gone: known?.gone ?? null });
     }
     week.extras = [];
+  }
+  return records;
+}
+
+export const householdSize = state => state.shared?.["h|people"]?.n ?? 2;
+
+// Nouveau nombre de personnes : les repas à venir qui suivaient l'ancien sont ajustés ; un nombre choisi à la main reste.
+export function resize(state, n, catalog, today) {
+  const old = householdSize(state), shipped = new Set(catalog.map(r => r.id)), from = dayKey(today);
+  const records = [{ t: "h", n }];
+  for (const [monday, week] of Object.entries(state.weeks)) {
+    const [y, m, d] = monday.split("-").map(Number);
+    week.meals.forEach((day, i) => day.forEach((meal, s) => {
+      const date = dayKey(new Date(y, m - 1, d), i), r = meal.recipe;
+      if (!r || date < from || meal.people !== old) return;
+      records.push({ t: "m", date, slot: SLOTS[s], id: r.id, p: n, at: Date.now(), ...shipped.has(r.id) ? {} : { recipe: r } });
+    }));
   }
   return records;
 }
