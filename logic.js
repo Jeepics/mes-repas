@@ -313,6 +313,8 @@ export async function receive(state, blob, catalog, today) {
 
 // --- Synchro : fichier chiffré publié par le PC sur GitHub ---
 export function parsePairing(text) {
+  const home = /^MRF1\|([A-Za-z0-9_-]{43})$/.exec(text);  // foyer créé sur un téléphone : pas de PC à lire
+  if (home) return { key: home[1], url: null };
   const m = /^MRK1\|([A-Za-z0-9_-]{43})\|([A-Za-z0-9-]{1,39})$/.exec(text);
   // L'adresse est construite ici : un QR étranger ne peut pas faire lire un autre site.
   return m && { key: m[1], url: `https://raw.githubusercontent.com/${m[2]}/mes-repas/sync/semaines.bin` };
@@ -384,6 +386,43 @@ export function sharedExtras(shared, pcNames, monday) {
 
 export function boughtOf(shared) {
   return Object.fromEntries(Object.values(shared).filter(r => r.t === "b").map(r => [r.k, r.d]));
+}
+
+// Cases vides des 4 semaines à partir d'aujourd'hui. Une case vide datée ("at") a été retirée exprès.
+export function fillEmpty(state, recipes, table, today, random = Math.random) {
+  const used = new Set(Object.values(state.history ?? {}).flat());
+  for (const w of Object.values(state.weeks)) for (const m of w.meals.flat()) if (m.recipe) used.add(m.recipe.id);
+  const out = [];
+  for (let n = 0; n < WEEKS; n++) {
+    const meals = state.weeks[mondayKey(today, n)].meals;
+    const [y, mo, d] = mondayKey(today, n).split("-").map(Number);
+    const month = new Date(y, mo - 1, d + 3).getMonth() + 1;
+    const good = state.seasonal === false ? null : r => inSeason(r, table, month);
+    const inWeek = new Set(meals.flat().filter(m => m.recipe).map(m => m.recipe.id));
+    meals.forEach((day, i) => {
+      if (n === 0 && i < (today.getDay() + 6) % 7) return;
+      const chosen = day.map(m => m.recipe);
+      day.forEach((meal, s) => {
+        if (meal.recipe || meal.at) return;
+        const r = pick(compatible(recipes, chosen[1 - s], table), SLOTS[s], used, random, inWeek, null, good);
+        if (!r) return;
+        chosen[s] = r; used.add(r.id); inWeek.add(r.id);
+        out.push({ date: dayKey(new Date(y, mo - 1, d), i), s, recipe: r });
+      });
+    });
+  }
+  return out;
+}
+
+// Rejoindre un foyer : on repart de ses repas et de sa liste (le profil du téléphone reste).
+export function joinHousehold(state) {
+  const next = structuredClone(state);
+  next.shared = {}; next.pending = {};
+  for (const week of Object.values(next.weeks)) {
+    week.meals = emptyWeek().meals;
+    week.extras = []; week.checked = {};
+  }
+  return next;
 }
 
 // Une fois : les articles ajoutés sur ce téléphone avant le partage rejoignent la liste commune.

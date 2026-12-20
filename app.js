@@ -43,10 +43,18 @@ function good() {
   const month = new Date(y, m - 1, d + 3).getMonth() + 1, t = table();
   return r => L.inSeason(r, t, month);
 }
-function setMeal(date, s, meal) {
+function mealRecord(date, s, meal) {
   const shipped = new Set(catalog.map(r => r.id)), r = meal.recipe;
-  put({ t: "m", date, slot: L.SLOTS[s], id: r?.id ?? null, p: meal.people, at: Date.now(),
-        ...r && !shipped.has(r.id) ? { recipe: r } : {} });
+  return { t: "m", date, slot: L.SLOTS[s], id: r?.id ?? null, p: meal.people, at: Date.now(),
+           ...r && !shipped.has(r.id) ? { recipe: r } : {} };
+}
+function setMeal(date, s, meal) { put(mealRecord(date, s, meal)); }
+function fillWeeks() {
+  state = L.roll(state, new Date());
+  const found = L.fillEmpty(state, recipes(), table(), new Date());
+  if (!found.length) return say("Les 4 semaines sont déjà remplies.");
+  put(...found.map(f => mealRecord(f.date, f.s, { recipe: f.recipe, people: 2 })));
+  say(`${found.length} repas ajoutés.`);
 }
 
 let undoTimer = null;
@@ -205,6 +213,7 @@ function renderToday(w, t) {
 function renderMenu(w, t) {
   const box = $("#view-menu");
   box.replaceChildren();
+  box.append(btn("Remplir les semaines", "Remplir les cases vides des 4 semaines", fillWeeks, { className: "primary big" }));
   w.meals.forEach((day, d) => box.append(dayHead(day, d, t), mealCard(day[0], d, 0, t), mealCard(day[1], d, 1, t)));
 }
 
@@ -228,11 +237,13 @@ async function flush() {
   } catch { online = false; }
   finally { flushing = false; }
 }
-function put(record) {
-  const id = L.recordId(record);
-  state.shared[id] = record;
-  state.pending[id] = true;
-  if (record.t === "m") state = L.applyMeals(state, catalog);
+function put(...records) {
+  for (const record of records) {
+    const id = L.recordId(record);
+    state.shared[id] = record;
+    state.pending[id] = true;
+  }
+  if (records.some(r => r.t === "m")) state = L.applyMeals(state, catalog);
   save(); render(); flush();
 }
 async function share() {
@@ -361,11 +372,15 @@ function render() {
   for (const v of ["today", "menu", "list", "profile", "settings"]) $(`#view-${v}`).hidden = v !== tab;
   $("#weeks").hidden = tab !== "menu" && !(tab === "list" && state.byWeek);
   const t = table();
-  const linked = !!link();
-  $("#sync-state").textContent = linked
-    ? "Téléphone lié : les nouveautés du PC arrivent à l'ouverture de l'app."
-    : "Sur le PC, clique sur « QR code mobile », puis scanne le code affiché.";
-  $("#refresh").hidden = !linked;
+  const l = link();
+  $("#sync-state").textContent = !l
+    ? "Pour rejoindre un foyer ou ton PC, scanne le code affiché (sur le PC : « QR code mobile »)."
+    : l.url ? "Téléphone lié au PC : les nouveautés arrivent à l'ouverture de l'app."
+    : "Foyer partagé : repas et courses sont communs aux téléphones qui ont scanné ton code.";
+  $("#refresh").hidden = !l?.url;
+  // Sans le dessin de QR, créer un foyer ne servirait à rien.
+  $("#home-create").hidden = !!l || !window.qrcode;
+  $("#home-show").hidden = !l || !!l.url || !window.qrcode;
   if (tab === "today") renderToday(week(), t); else renderMenu(week(), t);
   renderList(week(), t);
   renderProfile();
@@ -378,7 +393,7 @@ function link() {
 let syncing = false;
 async function sync(asked) {
   const l = link();
-  if (!l || syncing) return;
+  if (!l?.url || syncing) return;
   syncing = true;
   try {
     let bytes;
@@ -396,6 +411,33 @@ async function sync(asked) {
   } catch (e) {
     if (asked || !e.message.includes("passées")) say(e.message);
   } finally { syncing = false; }
+}
+
+// --- Foyer sans PC ---
+function showHome() {
+  const l = link(), d = $("#home");
+  const qr = window.qrcode(0, "M");
+  qr.addData(`MRF1|${l.key}`);
+  qr.make();
+  d.replaceChildren(el("h2", { textContent: "Mon foyer" }),
+    el("p", { className: "muted", textContent: "Sur l'autre téléphone : Réglages, « Scanner un QR code ». Ce code donne accès à tes repas : ne le montre qu'à ton foyer." }),
+    el("img", { src: qr.createDataURL(6, 24), alt: "QR code du foyer", className: "qr" }),
+    btn("Fermer", "Fermer", () => d.close(), { className: "big" }));
+  d.showModal();
+}
+function createHome() {
+  const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  try { localStorage.setItem(LINK, JSON.stringify({ key, url: null })); }
+  catch { return say("Impossible d'enregistrer le foyer sur ce téléphone."); }
+  // Ce qui est déjà sur ce téléphone part dans le foyer.
+  const meals = [];
+  for (const [monday, w] of Object.entries(state.weeks)) {
+    const [y, m, d] = monday.split("-").map(Number);
+    w.meals.forEach((day, i) => day.forEach((meal, s) => { if (meal.recipe) meals.push(mealRecord(L.dayKey(new Date(y, m - 1, d), i), s, meal)); }));
+  }
+  put(...meals);
+  share();
+  showHome();
 }
 
 // --- Réception par QR code ---
@@ -452,9 +494,15 @@ async function scan() {
         const pairing = L.parsePairing(new TextDecoder().decode(bytes));
         if (pairing) {
           stopCamera();
+          if (!pairing.url) {
+            const busy = state.weeks && Object.values(state.weeks).some(w => w.meals.flat().some(m => m.recipe));
+            if (busy && !confirm("Rejoindre ce foyer ? Tes repas et ta liste seront remplacés par les siens.")) return;
+            state = L.joinHousehold(state);
+            save();
+          }
           try { localStorage.setItem(LINK, JSON.stringify(pairing)); }
           catch { return say("Impossible d'enregistrer la liaison sur ce téléphone."); }
-          render(); say("Téléphone lié au PC.");
+          render(); say(pairing.url ? "Téléphone lié au PC." : "Tu as rejoint le foyer.");
           share();
           return sync(true);
         }
@@ -488,6 +536,8 @@ async function start() {
   document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; say(""); render(); scrollTo(0, 0); });
   $("#scan").onclick = scan;
   $("#refresh").onclick = () => sync(true);
+  $("#home-create").onclick = createHome;
+  $("#home-show").onclick = showHome;
   $("#scan-cancel").onclick = stopCamera;
   $("#scanner").onclose = stopCamera;
   document.addEventListener("visibilitychange", () => {

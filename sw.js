@@ -1,6 +1,6 @@
 // VERSION est remplacée par build_mobile.py : une nouvelle publication renouvelle le cache.
-const CACHE = "mesrepas-74d5de1c6714";
-const FILES = ["./", "./index.html", "./style.css", "./app.js", "./logic.js", "./share.js", "./vendor/jsQR.js",
+const CACHE = "mesrepas-a09ef60ded3e";
+const FILES = ["./", "./index.html", "./style.css", "./app.js", "./logic.js", "./share.js", "./vendor/jsQR.js", "./vendor/qrcode.js",
   "./data/catalog.json", "./data/ingredients.json", "./manifest.webmanifest", "./icon-180.png"];
 self.addEventListener("install", e => e.waitUntil(
   caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting())));

@@ -80,3 +80,5 @@ button.danger { color:#9a3b2a; }
 #toast button { color:var(--ink); }
 
 nav.seg { margin-top:10px; }
+
+img.qr { display:block; width:100%; max-width:320px; margin:10px auto; image-rendering:pixelated; border-radius:8px; }
